@@ -1,7 +1,7 @@
 TARGET = iphone:clang:latest:15.0
 INSTALL_TARGET_PROCESSES = YouTube
 ARCHS = arm64
-PACKAGE_VERSION = 1.2.0
+PACKAGE_VERSION = 1.2.1
 
 include $(THEOS)/makefiles/common.mk
 

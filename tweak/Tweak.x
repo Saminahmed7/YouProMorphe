@@ -841,34 +841,53 @@ static BOOL ym_shouldBlockFullscreen(NSString *source) {
 
 #pragma mark - Shorts & Navigation / Feed Hooks
 
-%hook YTPivotBarView
-
-- (void)setRenderer:(YTIPivotBarRenderer *)renderer {
+static void ym_filterPivotBarRenderer(YTIPivotBarRenderer *renderer) {
     YouMorphePrefs *prefs = [YouMorphePrefs shared];
     BOOL hideShorts = [prefs boolForKey:kYMHideShortsTab];
     BOOL hideCreate = [prefs boolForKey:kYMHideCreateTab];
-
-    if ((hideShorts || hideCreate) && [renderer respondsToSelector:@selector(itemsArray)]) {
-        NSMutableArray<YTIPivotBarSupportedRenderers *> *items = [renderer itemsArray];
-        if (items) {
-            NSIndexSet *toRemove = [items indexesOfObjectsPassingTest:^BOOL(YTIPivotBarSupportedRenderers *entry, NSUInteger idx, BOOL *stop) {
-                @try {
-                    if (hideShorts && [entry respondsToSelector:@selector(pivotBarItemRenderer)]) {
-                        NSString *pid = [[entry pivotBarItemRenderer] pivotIdentifier];
-                        if ([pid isEqualToString:@"FEshorts"]) return YES;
-                    }
-                    if (hideCreate && [entry respondsToSelector:@selector(pivotBarIconOnlyItemRenderer)]) {
-                        NSString *pid = [[entry pivotBarIconOnlyItemRenderer] pivotIdentifier];
-                        if ([pid isEqualToString:@"FEuploads"]) return YES;
-                    }
-                } @catch (NSException *ex) {}
-                return NO;
-            }];
-            if (toRemove.count > 0) {
-                [items removeObjectsAtIndexes:toRemove];
-            }
-        }
+    if ((!hideShorts && !hideCreate) || !renderer || ![renderer respondsToSelector:@selector(itemsArray)]) {
+        return;
     }
+
+    NSMutableArray<YTIPivotBarSupportedRenderers *> *items = [renderer itemsArray];
+    if (!items) return;
+
+    NSIndexSet *toRemove = [items indexesOfObjectsPassingTest:^BOOL(YTIPivotBarSupportedRenderers *entry, NSUInteger idx, BOOL *stop) {
+        @try {
+            NSString *itemPID = [entry respondsToSelector:@selector(pivotBarItemRenderer)]
+                ? [[entry pivotBarItemRenderer] pivotIdentifier]
+                : nil;
+            NSString *iconPID = [entry respondsToSelector:@selector(pivotBarIconOnlyItemRenderer)]
+                ? [[entry pivotBarIconOnlyItemRenderer] pivotIdentifier]
+                : nil;
+            if (hideShorts && ([itemPID isEqualToString:@"FEshorts"] || [iconPID isEqualToString:@"FEshorts"])) {
+                return YES;
+            }
+            if (hideCreate && ([itemPID isEqualToString:@"FEuploads"] || [iconPID isEqualToString:@"FEuploads"])) {
+                return YES;
+            }
+        } @catch (NSException *ex) {}
+        return NO;
+    }];
+    if (toRemove.count > 0) {
+        [items removeObjectsAtIndexes:toRemove];
+    }
+}
+
+%hook YTPivotBarView
+
+- (void)setRenderer:(YTIPivotBarRenderer *)renderer {
+    ym_filterPivotBarRenderer(renderer);
+    %orig;
+}
+
+%end
+
+// YouTube 21.51+ uses YTFloatingPivotBarView (floating glass tab bar) with the same setRenderer: API.
+%hook YTFloatingPivotBarView
+
+- (void)setRenderer:(YTIPivotBarRenderer *)renderer {
+    ym_filterPivotBarRenderer(renderer);
     %orig;
 }
 
