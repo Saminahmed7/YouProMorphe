@@ -113,6 +113,12 @@ static const int kYTIconTune = 530; // YT_TUNE from YouTubeHeader/YTIcon.h
 - (void)setActiveCaptionTrack:(id)track;
 @end
 
+@interface YTWatchLayerViewController : UIViewController
+@end
+
+@interface YTWatchViewController : UIViewController
+@end
+
 @interface YTWatchController : NSObject
 - (void)showFullScreen;
 - (void)showSmallScreen;
@@ -634,7 +640,43 @@ static void ym_safeExitFullscreen(YTPlayerViewController *player, NSString *reas
 
 %end
 
+%hook YTWatchLayerViewController
+
+// Exact signature verified in YouTube 21.51.1 (v40@0:8B16B20q24@?32):
+// Blocking here prevents -[YTWatchViewController setFullscreen:] and
+// -[YTPlayerViewController setPlayerViewLayout:3] from EVER running on auto-open
+// (zero flash to fullscreen, starts inline from frame 0!).
+- (void)presentFullScreenAnimated:(BOOL)animated
+                   forceLandscape:(BOOL)forceLandscape
+                   buttonBehavior:(long long)buttonBehavior
+                       completion:(void (^)(void))completion {
+    if (ym_shouldBlockFullscreen(@"YTWatchLayerViewController.presentFullScreenAnimated:")) {
+        [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"ZERO-FLASH BLOCKED presentFullScreenAnimated:%d forceLand:%d btn:%lld", animated, forceLandscape, buttonBehavior]];
+        ym_didAutoExitForCurrentVideo = YES;
+        if (completion) completion();
+        return;
+    }
+    %orig;
+}
+
+- (void)didExpandWatchFlowWithGestureType:(int)gestureType {
+    [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"YTWatchLayerViewController.didExpandWatchFlowWithGestureType:%d", gestureType]];
+    %orig;
+}
+
+%end
+
 %hook YTWatchViewController
+
+- (void)setFullscreen:(BOOL)fullscreen {
+    if (fullscreen && ym_shouldBlockFullscreen(@"YTWatchViewController.setFullscreen:YES")) {
+        [[YouMorphePrefs shared] logFullscreenEvent:@"ZERO-FLASH BLOCKED YTWatchViewController.setFullscreen:YES"];
+        ym_didAutoExitForCurrentVideo = YES;
+        return;
+    }
+    [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"YTWatchViewController.setFullscreen:%d", fullscreen]];
+    %orig;
+}
 
 - (NSUInteger)allowedFullScreenOrientations {
     YouMorphePrefs *prefs = [YouMorphePrefs shared];
@@ -1241,6 +1283,14 @@ static void ym_callOneArgVoid(id target, SEL sel, id arg) {
 
 static BOOL ym_inTabHitTest = NO;
 
+static BOOL ym_isFullScreenGlassContainer(UIView *view) {
+    if (!view || view.hidden || view.alpha <= 0.05 || !view.userInteractionEnabled) return NO;
+    NSString *clsName = NSStringFromClass([view class]);
+    if (!clsName) return NO;
+    return [clsName isEqualToString:@"_UIFloatingBarContainerView"] ||
+           [clsName isEqualToString:@"_UITouchPassthroughView"];
+}
+
 static BOOL ym_isLikelyTabOverlayView(UIView *view) {
     if (!view || view.hidden || view.alpha <= 0.05 || !view.userInteractionEnabled) return NO;
     CGRect b = view.bounds;
@@ -1280,23 +1330,37 @@ static BOOL ym_isChannelTabLabel(NSString *text) {
     return [labels containsObject:[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString];
 }
 
-static UIView *ym_findInteractiveTabTarget(UIView *root, CGPoint ptInRoot, int depth) {
-    if (!root || root.hidden || root.alpha <= 0.05 || depth > 7) return nil;
+static BOOL ym_isBarLikeAncestor(UIView *view, int maxLevels) {
+    UIView *cur = view;
+    for (int i = 0; cur && i < maxLevels; i++) {
+        CGRect b = cur.bounds;
+        if (b.size.height >= 24.0 && b.size.height <= 96.0 && b.size.width >= 80.0) {
+            return YES;
+        }
+        NSString *cn = NSStringFromClass([cur class]);
+        if (cn && ([cn rangeOfString:@"Tab" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                   [cn rangeOfString:@"Pivot" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                   [cn rangeOfString:@"Chip" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                   [cn rangeOfString:@"Segment" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                   [cn rangeOfString:@"Glass" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+            return YES;
+        }
+        cur = cur.superview;
+    }
+    return NO;
+}
+
+static UIView *ym_findInteractiveTabTarget(UIView *root, CGPoint ptInRoot, int depth, BOOL strictTabOnly) {
+    if (!root || root.hidden || root.alpha <= 0.05 || depth > 12) return nil;
     if (!CGRectContainsPoint(root.bounds, ptInRoot)) return nil;
 
     // Inspect children in reverse z-order first so topmost interactive control wins.
     for (UIView *sub in [root.subviews reverseObjectEnumerator]) {
         CGPoint subPt = [sub convertPoint:ptInRoot fromView:root];
-        UIView *found = ym_findInteractiveTabTarget(sub, subPt, depth + 1);
+        UIView *found = ym_findInteractiveTabTarget(sub, subPt, depth + 1, strictTabOnly);
         if (found) return found;
     }
 
-    if ([root isKindOfClass:[UIControl class]] && root.userInteractionEnabled) {
-        return root;
-    }
-    if ([root isKindOfClass:[UICollectionViewCell class]] && root.userInteractionEnabled) {
-        return root;
-    }
     if (root.accessibilityLabel && ym_isChannelTabLabel(root.accessibilityLabel) && root.userInteractionEnabled) {
         return root;
     }
@@ -1305,6 +1369,14 @@ static UIView *ym_findInteractiveTabTarget(UIView *root, CGPoint ptInRoot, int d
         if (ym_isChannelTabLabel(lbl.text)) {
             UIView *p = lbl.superview;
             if (p && p.userInteractionEnabled) return p;
+        }
+    }
+    if (!strictTabOnly || ym_isBarLikeAncestor(root, 3)) {
+        if ([root isKindOfClass:[UIControl class]] && root.userInteractionEnabled) {
+            return root;
+        }
+        if ([root isKindOfClass:[UICollectionViewCell class]] && root.userInteractionEnabled) {
+            return root;
         }
     }
     return nil;
@@ -1351,25 +1423,44 @@ static UIView *ym_findInteractiveTabTarget(UIView *root, CGPoint ptInRoot, int d
                 CGPoint ptInSibling = [sibling convertPoint:point fromView:self];
                 if (!CGRectContainsPoint(sibling.bounds, ptInSibling)) continue;
 
+                NSString *sibCls = NSStringFromClass([sibling class]);
                 if (shouldLogTouch && !sibling.hidden && sibling.alpha > 0.05) {
                     [debugHits addObject:[NSString stringWithFormat:@"L%d:%@(h=%.0f,uie=%d)",
-                                          levels, NSStringFromClass([sibling class]),
-                                          sibling.bounds.size.height, sibling.userInteractionEnabled]];
+                                          levels, sibCls, sibling.bounds.size.height, sibling.userInteractionEnabled]];
                 }
 
-                if (!ym_isLikelyTabOverlayView(sibling)) continue;
+                // 1) Full-height iPadOS 27 Liquid Glass containers (_UIFloatingBarContainerView, _UITouchPassthroughView)
+                if (ym_isFullScreenGlassContainer(sibling)) {
+                    UIView *glassHit = ym_findInteractiveTabTarget(sibling, ptInSibling, 0, YES);
+                    if (glassHit && glassHit != self && ![glassHit isDescendantOfView:self]) {
+                        [prefs logFullscreenEvent:[NSString stringWithFormat:@"tabHitFix GLASS L%d -> %@ (in %@)",
+                                                   levels, NSStringFromClass([glassHit class]), sibCls]];
+                        return glassHit;
+                    }
+                    continue;
+                }
+
+                // 2) Channel tab strip rendered as a 48pt _ASDisplayView directly above ASCollectionView
+                BOOL isASBarStrip = (levels <= 1 &&
+                                     !sibling.hidden &&
+                                     sibling.alpha > 0.05 &&
+                                     sibling.userInteractionEnabled &&
+                                     sibling.bounds.size.height >= 28.0 &&
+                                     sibling.bounds.size.height <= 80.0 &&
+                                     [sibCls isEqualToString:@"_ASDisplayView"]);
+
+                if (!isASBarStrip && !ym_isLikelyTabOverlayView(sibling)) continue;
 
                 UIView *hit = [sibling hitTest:ptInSibling withEvent:event];
                 if (hit && hit != sibling && hit != self && ![hit isDescendantOfView:self]) {
                     [prefs logFullscreenEvent:[NSString stringWithFormat:@"tabHitFix L%d -> %@ (in %@)",
-                                               levels, NSStringFromClass([hit class]), NSStringFromClass([sibling class])]];
+                                               levels, NSStringFromClass([hit class]), sibCls]];
                     return hit;
                 }
-                // Fallback for _UITouchPassthroughView / glass wrappers returning nil on valid tab buttons.
-                UIView *fallback = ym_findInteractiveTabTarget(sibling, ptInSibling, 0);
+                UIView *fallback = ym_findInteractiveTabTarget(sibling, ptInSibling, 0, NO);
                 if (fallback && fallback != self && ![fallback isDescendantOfView:self]) {
                     [prefs logFullscreenEvent:[NSString stringWithFormat:@"tabHitFix fallback L%d -> %@ (in %@)",
-                                               levels, NSStringFromClass([fallback class]), NSStringFromClass([sibling class])]];
+                                               levels, NSStringFromClass([fallback class]), sibCls]];
                     return fallback;
                 }
             }
