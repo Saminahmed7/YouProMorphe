@@ -416,7 +416,7 @@ def cmd_repackage(args: argparse.Namespace) -> int:
             output_ipa=output_ipa,
             tweak_paths=tweak_paths,
             fakesign=not args.no_fakesign,
-            remove_watch=args.no_watch,
+            remove_watch=args.remove_watch,
             compression=args.compression,
         )
 
@@ -578,7 +578,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_rep.add_argument("--strip-dylib", action="append", default=[], help="Additional .dylib to strip")
     p_rep.add_argument("--no-fakesign", action="store_true", help="Do not pass -s to cyan")
-    p_rep.add_argument("--no-watch", action=argparse.BooleanOptionalAction, default=True)
+    p_rep.add_argument(
+        "--remove-watch",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Remove companion Watch app extension via cyan -w",
+    )
     p_rep.add_argument("--compression", type=int, default=6)
     p_rep.add_argument("--manifest", default="", help="Optional JSON manifest output path")
     p_rep.set_defaults(func=cmd_repackage)
