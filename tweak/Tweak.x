@@ -642,20 +642,26 @@ static void ym_safeExitFullscreen(YTPlayerViewController *player, NSString *reas
 
 %hook YTWatchLayerViewController
 
-// Exact signature verified in YouTube 21.51.1 (v40@0:8B16B20q24@?32):
-// Blocking here prevents -[YTWatchViewController setFullscreen:] and
-// -[YTPlayerViewController setPlayerViewLayout:3] from EVER running on auto-open
-// (zero flash to fullscreen, starts inline from frame 0!).
+// Cleanest gatekeeper in YouTube 21.51.1:
+// Returning NO here tells YouTube's OWN watch-layer logic not to auto-present fullscreen
+// during the video-open guard window — so the dark scrim/zIndex/layout state never gets
+// half-initialized (fixing the dark un-minimized player when tapping a channel!).
+- (BOOL)shouldPresentFullScreen {
+    BOOL orig = %orig;
+    if (orig && ym_shouldBlockFullscreen(@"YTWatchLayerViewController.shouldPresentFullScreen")) {
+        [[YouMorphePrefs shared] logFullscreenEvent:@"CLEAN GATE shouldPresentFullScreen -> NO"];
+        return NO;
+    }
+    return orig;
+}
+
+// Always call %orig on presentFullScreenAnimated: and setFullscreen: so YouTube's
+// transition scrim, z-index, and minimize-on-channel-tap state machine never desync!
 - (void)presentFullScreenAnimated:(BOOL)animated
                    forceLandscape:(BOOL)forceLandscape
                    buttonBehavior:(long long)buttonBehavior
                        completion:(void (^)(void))completion {
-    if (ym_shouldBlockFullscreen(@"YTWatchLayerViewController.presentFullScreenAnimated:")) {
-        [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"ZERO-FLASH BLOCKED presentFullScreenAnimated:%d forceLand:%d btn:%lld", animated, forceLandscape, buttonBehavior]];
-        ym_didAutoExitForCurrentVideo = YES;
-        if (completion) completion();
-        return;
-    }
+    [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"presentFullScreenAnimated:%d forceLand:%d btn:%lld", animated, forceLandscape, buttonBehavior]];
     %orig;
 }
 
@@ -669,11 +675,6 @@ static void ym_safeExitFullscreen(YTPlayerViewController *player, NSString *reas
 %hook YTWatchViewController
 
 - (void)setFullscreen:(BOOL)fullscreen {
-    if (fullscreen && ym_shouldBlockFullscreen(@"YTWatchViewController.setFullscreen:YES")) {
-        [[YouMorphePrefs shared] logFullscreenEvent:@"ZERO-FLASH BLOCKED YTWatchViewController.setFullscreen:YES"];
-        ym_didAutoExitForCurrentVideo = YES;
-        return;
-    }
     [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"YTWatchViewController.setFullscreen:%d", fullscreen]];
     %orig;
 }
@@ -1317,7 +1318,7 @@ static BOOL ym_isLikelyTabOverlayView(UIView *view) {
 }
 
 static BOOL ym_isChannelTabLabel(NSString *text) {
-    if (text.length == 0 || text.length > 28) return NO;
+    if (text.length == 0 || text.length > 64) return NO;
     static NSSet<NSString *> *labels = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -1327,7 +1328,19 @@ static BOOL ym_isChannelTabLabel(NSString *text) {
             @"courses", @"store", @"about"
         ]];
     });
-    return [labels containsObject:[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString];
+    NSString *lower = [text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString;
+    if ([labels containsObject:lower]) return YES;
+    // Match YouTube accessibility labels like "Playlists, 4 of 6" or "Playlists, tab, 4 of 6" or "Playlists tab"
+    for (NSString *prefix in labels) {
+        if ([lower hasPrefix:prefix]) {
+            if (lower.length == prefix.length) return YES;
+            unichar next = [lower characterAtIndex:prefix.length];
+            if (next == ',' || next == ' ' || next == '.' || next == ':') {
+                return YES;
+            }
+        }
+    }
+    return NO;
 }
 
 static BOOL ym_isBarLikeAncestor(UIView *view, int maxLevels) {
