@@ -45,7 +45,17 @@ static const int kYTIconTune = 530; // YT_TUNE from YouTubeHeader/YTIcon.h
            headerHidden:(BOOL)headerHidden;
 @end
 
+@interface YTAppDelegate : NSObject
+@end
+
+@interface YTRightNavigationButtons : UIView
+@end
+
+@interface YTSearchViewController : UIViewController
+@end
+
 @interface YTSettingsSectionItemManager : NSObject
+- (void)ym_updateMorpheSection;
 @end
 
 @interface YTPlayerOverlay : NSObject
