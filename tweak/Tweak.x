@@ -188,6 +188,103 @@ static BOOL ym_returnFalse(id self, SEL _cmd) {
     return NO;
 }
 
+static long long ym_returnZeroLong(id self, SEL _cmd) {
+    return 0;
+}
+
+static id ym_returnNil(id self, SEL _cmd) {
+    return nil;
+}
+
+static id ym_returnNilWithLong(id self, SEL _cmd, long long arg1) {
+    return nil;
+}
+
+static void ym_overrideBoolMethod(Class cls, const char *selName, BOOL val, BOOL isClassMethod) {
+    if (!cls || !selName) return;
+    Class target = isClassMethod ? object_getClass(cls) : cls;
+    if (!target) return;
+    SEL sel = sel_registerName(selName);
+    Method m = class_getInstanceMethod(target, sel);
+    if (!m) return;
+    const char *enc = method_getTypeEncoding(m);
+    if (!enc || strcmp(enc, "B16@0:8") != 0) return;
+    MSHookMessageEx(target, sel, val ? (IMP)ym_returnTrue : (IMP)ym_returnFalse, NULL);
+}
+
+static void ym_overrideLongZero(Class cls, const char *selName) {
+    if (!cls || !selName) return;
+    SEL sel = sel_registerName(selName);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    const char *enc = method_getTypeEncoding(m);
+    if (!enc || strcmp(enc, "q16@0:8") != 0) return;
+    MSHookMessageEx(cls, sel, (IMP)ym_returnZeroLong, NULL);
+}
+
+static void ym_overrideIdNil(Class cls, const char *selName, const char *expectedEnc, IMP fn) {
+    if (!cls || !selName) return;
+    SEL sel = sel_registerName(selName);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    const char *enc = method_getTypeEncoding(m);
+    if (!enc || strcmp(enc, expectedEnc) != 0) return;
+    MSHookMessageEx(cls, sel, fn, NULL);
+}
+
+// Installed inside didFinishLaunchingWithOptions (AFTER all dylib ctors, including YouPro.dylib!)
+// so YouMorphe ALWAYS wins over YouPro's Liquid Glass & frosted pivot bar overrides.
+static void ym_installLateOverrides(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        YouMorphePrefs *prefs = [YouMorphePrefs shared];
+        Class coldCls = objc_getClass("YTColdConfig");
+        Class coldImplCls = objc_getClass("YTColdConfigMainAppCoreClientImpl");
+
+        // 1) Kill YouTube's internal Liquid Glass & floating frosted tab bar (verified in 21.51.1 + YouPro.dylib)
+        if ([prefs boolForKey:kYMDisableLiquidGlass]) {
+            Class glassCls = objc_getClass("M3CLiquidGlass");
+            ym_overrideBoolMethod(glassCls, "isLiquidGlassAvailable", NO, YES);
+            ym_overrideBoolMethod(glassCls, "computeIsLiquidGlassAvailable", NO, YES);
+
+            ym_overrideBoolMethod(coldImplCls, "ios27EnableLiquidGlass", NO, NO);
+            ym_overrideBoolMethod(coldImplCls, "enableModernIaFrostedPivotBar", NO, NO);
+            ym_overrideBoolMethod(coldImplCls, "enableModernIaFrostedPivotBarClipped", NO, NO);
+            ym_overrideBoolMethod(coldImplCls, "enableModernIaFrostedPivotBarUpdatedBackdrop", NO, NO);
+            ym_overrideBoolMethod(coldImplCls, "enableModernIaFrostedPivotBarInvalidateOnMarginChange", NO, NO);
+            ym_overrideBoolMethod(coldImplCls, "scheduleModernIaFrostedPivotBarInitializationAfterStartup", NO, NO);
+            ym_overrideBoolMethod(coldImplCls, "iosEnablePositionedFloatyBars", NO, NO);
+            ym_overrideBoolMethod(coldImplCls, "iosEnableFloatingBottomBar", NO, NO);
+
+            ym_overrideBoolMethod(coldCls, "mainAppCoreClientIos27EnableLiquidGlass", NO, NO);
+            ym_overrideBoolMethod(coldCls, "enableLiquidGlassEffect", NO, NO);
+            ym_overrideBoolMethod(coldCls, "mainAppCoreClientIosEnablePositionedFloatyBars", NO, NO);
+            ym_overrideBoolMethod(coldCls, "crossPlatformCoreClientGlobalConfigIosEnableFloatingBottomBar", NO, NO);
+            ym_overrideBoolMethod(coldCls, "mainAppCoreClientEnableModernIaFrostedPivotBar", NO, NO);
+            ym_overrideBoolMethod(coldCls, "mainAppCoreClientEnableModernIaFrostedPivotBarClipped", NO, NO);
+            ym_overrideBoolMethod(coldCls, "mainAppCoreClientEnableModernIaFrostedPivotBarUpdatedBackdrop", NO, NO);
+            ym_overrideBoolMethod(coldCls, "mainAppCoreClientEnableModernIaFrostedPivotBarInvalidateOnMarginChange", NO, NO);
+            ym_overrideBoolMethod(coldCls, "mainAppCoreClientScheduleModernIaFrostedPivotBarInitializationAfterStartup", NO, NO);
+            ym_overrideBoolMethod(coldCls, "mainAppCoreClientEnableModernIaOpacityPivotBar", NO, NO);
+            ym_overrideLongZero(coldCls, "mainAppCoreClientIosFloatingBarStyle");
+            ym_overrideLongZero(coldCls, "liquidGlassEffectStyle");
+
+            Class pivotCls = objc_getClass("YTPivotBarView");
+            ym_overrideIdNil(pivotCls, "liquidGlassEffect", "@16@0:8", (IMP)ym_returnNil);
+            ym_overrideIdNil(pivotCls, "liquidGlassEffectForPageStyle:", "@24@0:8q16", (IMP)ym_returnNilWithLong);
+            Class floatingPivotCls = objc_getClass("YTFloatingPivotBarView");
+            ym_overrideIdNil(floatingPivotCls, "liquidGlassEffect", "@16@0:8", (IMP)ym_returnNil);
+            ym_overrideIdNil(floatingPivotCls, "liquidGlassEffectForPageStyle:", "@24@0:8q16", (IMP)ym_returnNilWithLong);
+        }
+
+        // 2) Turn off iPad/landscape auto-fullscreen flag natively (zero flash, zero scrim side effects)
+        if ([prefs boolForKey:kYMPreventAutoFullscreen]) {
+            ym_overrideBoolMethod(coldCls, "iosEnableElevatedPlayerM2PivotLandscapeFullscreen", NO, NO);
+            ym_overrideBoolMethod(coldImplCls, "iosEnableElevatedPlayerM2PivotLandscapeFullscreen", NO, NO);
+        }
+    });
+}
+
 static BOOL ym_readBoolIMP(id target, SEL selector) {
     if (!target || !selector) return NO;
     IMP imp = [target methodForSelector:selector];
@@ -259,6 +356,9 @@ static void ym_recordDefaultsAndApplyOverrides(id globalConfig, id coldConfig, i
 %hook YTAppDelegate
 
 - (BOOL)application:(id)arg1 didFinishLaunchingWithOptions:(id)arg2 {
+    // Install late overrides BEFORE %orig (and AFTER YouPro.dylib's constructor has run)
+    // so YouTube initializes its tab bar, headers, and player with our settings active.
+    ym_installLateOverrides();
     BOOL ret = %orig;
     id globalConfig = nil;
     id coldConfig = nil;
@@ -1033,16 +1133,74 @@ static void ym_filterPivotBarRenderer(YTIPivotBarRenderer *renderer) {
 %hook YTIElementRenderer
 
 - (NSData *)elementData {
-    if ([[YouMorphePrefs shared] boolForKey:kYMHideShortsInFeed]) {
+    YouMorphePrefs *prefs = [YouMorphePrefs shared];
+    BOOL hideShorts = [prefs boolForKey:kYMHideShortsInFeed];
+    BOOL hidePlayables = [prefs boolForKey:kYMHidePlayables];
+
+    if (hideShorts || hidePlayables) {
         NSString *desc = [self description];
-        if (desc && ([desc containsString:@"shorts_shelf.eml"] ||
-                     [desc containsString:@"shorts_video_cell.eml"] ||
-                     [desc containsString:@"6Shorts"]) &&
-            ![desc containsString:@"history*"]) {
-            return nil;
+        if (desc) {
+            if (hideShorts &&
+                ([desc containsString:@"shorts_shelf.eml"] ||
+                 [desc containsString:@"shorts_video_cell.eml"] ||
+                 [desc containsString:@"6Shorts"]) &&
+                ![desc containsString:@"history*"]) {
+                return nil;
+            }
+            if (hidePlayables) {
+                NSString *low = desc.lowercaseString;
+                static NSArray<NSString *> *playableTokens = nil;
+                static dispatch_once_t onceToken;
+                dispatch_once(&onceToken, ^{
+                    playableTokens = @[
+                        @"playables_shelf", @"playableshelf", @"playable_game",
+                        @"playablegame", @"horizontal_gaming_shelf", @"mini_game_card",
+                        @"playablesshelfrenderer", @"playableitemrenderer",
+                        @"compactboxgamerenderer", @"playablegamerenderer",
+                        @"gamecardrenderer", @"gamedetailsrenderer"
+                    ];
+                });
+                for (NSString *tok in playableTokens) {
+                    if ([low containsString:tok]) {
+                        return nil;
+                    }
+                }
+            }
         }
     }
     return %orig;
+}
+
+%end
+
+%hook YTSectionListViewController
+
+- (void)loadWithModel:(id)model {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHidePlayables] && model) {
+        @try {
+            NSMutableArray *contents = [model valueForKey:@"contentsArray"];
+            if ([contents isKindOfClass:[NSMutableArray class]] && contents.count > 0) {
+                NSIndexSet *removeIdx = [contents indexesOfObjectsPassingTest:^BOOL(id item, NSUInteger idx, BOOL *stop) {
+                    @try {
+                        NSString *low = [item description].lowercaseString;
+                        if (!low) return NO;
+                        return [low containsString:@"playablesshelfrenderer"] ||
+                               [low containsString:@"playables_shelf"] ||
+                               [low containsString:@"playableshelf"] ||
+                               [low containsString:@"horizontal_gaming_shelf"] ||
+                               [low containsString:@"playable_game"] ||
+                               [low containsString:@"mini_game_card"];
+                    } @catch (NSException *ex) {
+                        return NO;
+                    }
+                }];
+                if (removeIdx.count > 0) {
+                    [contents removeObjectsAtIndexes:removeIdx];
+                }
+            }
+        } @catch (NSException *ex) {}
+    }
+    %orig;
 }
 
 %end

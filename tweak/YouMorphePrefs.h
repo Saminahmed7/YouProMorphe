@@ -26,6 +26,8 @@ FOUNDATION_EXPORT NSString * const kYMHideSubtitlesButton;
 FOUNDATION_EXPORT NSString * const kYMHideChannelWatermark;
 FOUNDATION_EXPORT NSString * const kYMClassicPerVideoQuality;
 FOUNDATION_EXPORT NSString * const kYMFixChannelTabTouches;
+FOUNDATION_EXPORT NSString * const kYMDisableLiquidGlass;
+FOUNDATION_EXPORT NSString * const kYMHidePlayables;
 
 // Setting Keys — Shorts
 FOUNDATION_EXPORT NSString * const kYMHideShortsTab;

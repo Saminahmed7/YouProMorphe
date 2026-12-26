@@ -593,8 +593,18 @@ typedef NS_ENUM(NSInteger, YMRowKind) {
     // 4. Feed & Layout
     YMSection *layout = [[YMSection alloc] init];
     layout.title = @"Feed & Layout";
-    layout.footer = @"Channel tab touch fix prevents taps on Playlists / Videos / Shorts buttons in iPadOS Liquid Glass from falling through to the video underneath.";
+    layout.footer = @"Disable YouTube Liquid Glass turns off YouTube's internal iOS/iPadOS 27 glass engine and floating frosted bottom pill (even when YouPro enables them). Restart after changing it.";
     layout.rows = @[
+        [self switchRowTitle:@"Disable YouTube Liquid Glass"
+                    subtitle:@"Restore classic solid bottom tab bar and clean channel headers (beats YouPro's glass override)."
+                    category:@"Feed & Layout"
+                         key:kYMDisableLiquidGlass
+             requiresRestart:YES],
+        [self switchRowTitle:@"Hide Playables (Games) in Feed"
+                    subtitle:@"Remove YouTube Playables instant-game shelves from the Home feed."
+                    category:@"Feed & Layout"
+                         key:kYMHidePlayables
+             requiresRestart:YES],
         [self switchRowTitle:@"Fix Channel Tab / Playlist Touches"
                     subtitle:@"Ensure taps on channel tabs (Playlists, Videos, etc.) hit the button instead of the video underneath."
                     category:@"Feed & Layout"

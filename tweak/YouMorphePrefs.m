@@ -27,6 +27,8 @@ NSString * const kYMHideSubtitlesButton         = @"video.hideSubtitlesButton";
 NSString * const kYMHideChannelWatermark        = @"video.hideChannelWatermark";
 NSString * const kYMClassicPerVideoQuality      = @"video.classicPerVideoQuality";
 NSString * const kYMFixChannelTabTouches        = @"layout.fixChannelTabTouches";
+NSString * const kYMDisableLiquidGlass          = @"layout.disableLiquidGlass";
+NSString * const kYMHidePlayables               = @"layout.hidePlayables";
 
 // Shorts
 NSString * const kYMHideShortsTab               = @"shorts.hideTab";
@@ -131,6 +133,8 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
 
             // Feed & Layout
             kYMFixChannelTabTouches: @YES,
+            kYMDisableLiquidGlass: @YES,
+            kYMHidePlayables: @YES,
             kYMHideCreateTab: @NO,
             kYMHideCastButton: @NO,
             kYMHideNotificationsButton: @NO,
