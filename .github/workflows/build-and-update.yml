@@ -1,0 +1,243 @@
+name: Build & Auto-Update YouPro Morphe
+
+on:
+  schedule:
+    # Check daily at 06:00 UTC for new upstream YouPro releases
+    - cron: "0 6 * * *"
+  push:
+    branches: ["main", "master"]
+    paths:
+      - "tweak/**"
+      - "scripts/**"
+      - ".github/workflows/build-and-update.yml"
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: "Rebuild even if upstream YouPro version is unchanged"
+        type: boolean
+        default: true
+      strip_ytabconfig:
+        description: "Strip raw YTABConfig.dylib / YTABC.bundle (recommended)"
+        type: boolean
+        default: true
+      disable_liquid_glass:
+        description: "Set UIDesignRequiresCompatibility=true to fix iPadOS Liquid Glass tab/playlist touch bugs"
+        type: boolean
+        default: true
+      extra_strip_dylibs:
+        description: "Optional comma-separated extra .dylib names to strip"
+        type: string
+        default: ""
+      target_version:
+        description: "Optional pinned YouTube version (blank = latest compatible)"
+        type: string
+        default: ""
+      min_os:
+        description: "Preferred minimum iOS/iPadOS version (e.g. 17.0 or 16.0)"
+        type: string
+        default: "17.0"
+      custom_ipa_url:
+        description: "Optional direct YouPro IPA URL (overrides upstream feed)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: youpro-morphe-release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check Upstream YouPro Updates
+    runs-on: ubuntu-latest
+    outputs:
+      needs_update: ${{ steps.check.outputs.needs_update }}
+      upstream_version: ${{ steps.check.outputs.upstream_version }}
+      upstream_date: ${{ steps.check.outputs.upstream_date }}
+      upstream_url: ${{ steps.check.outputs.upstream_url }}
+      upstream_min_os: ${{ steps.check.outputs.upstream_min_os }}
+      morphe_version: ${{ steps.check.outputs.morphe_version }}
+      release_tag: ${{ steps.check.outputs.release_tag }}
+      output_filename: ${{ steps.check.outputs.output_filename }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check upstream feed
+        id: check
+        run: |
+          FORCE_FLAG=""
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.force_rebuild }}" == "true" ]]; then
+            FORCE_FLAG="--force"
+          fi
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            FORCE_FLAG="--force"
+          fi
+          if [[ -n "${{ inputs.custom_ipa_url }}" ]]; then
+            FORCE_FLAG="--force"
+          fi
+          TARGET_VER="${{ inputs.target_version }}"
+          MIN_OS="${{ inputs.min_os }}"
+          if [[ -z "$MIN_OS" ]]; then MIN_OS="17.0"; fi
+          python3 scripts/repackage.py check \
+            --target-version "$TARGET_VER" \
+            --min-os "$MIN_OS" \
+            $FORCE_FLAG
+
+  build:
+    name: Build YouMorphe & Repackage YouPro IPA
+    needs: check
+    if: needs.check.outputs.needs_update == 'true'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools (ldid, dpkg, make, python deps)
+        run: |
+          brew install ldid dpkg make || true
+          python3 -m pip install --upgrade pip
+          python3 -m pip install --upgrade lief
+          python3 -m pip install --force-reinstall https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+
+      - name: Cache Theos & SDKs
+        id: cache-theos
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/theos
+          key: theos-sdks-${{ runner.os }}-v1
+
+      - name: Install Theos & iOS SDKs
+        if: steps.cache-theos.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --recursive https://github.com/theos/theos.git ~/theos
+          git clone --depth 1 https://github.com/theos/sdks.git ~/theos/sdks
+
+      - name: Build YouMorphe.deb with Theos
+        env:
+          THEOS: /Users/runner/theos
+        run: |
+          cd tweak
+          make package FINALPACKAGE=1
+          ls -lh packages/*.deb
+
+      - name: Download upstream YouPro IPA
+        run: |
+          IPA_URL="${{ inputs.custom_ipa_url }}"
+          if [[ -z "$IPA_URL" ]]; then
+            IPA_URL="${{ needs.check.outputs.upstream_url }}"
+          fi
+          echo "Downloading $IPA_URL"
+          curl -fSL "$IPA_URL" -o upstream.ipa
+          ls -lh upstream.ipa
+
+      - name: Repackage IPA (strip raw YTABConfig + inject YouMorphe)
+        run: |
+          DEB_PATH=$(ls tweak/packages/*.deb | head -n 1)
+          STRIP_FLAG="--strip-ytabconfig"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.strip_ytabconfig }}" == "false" ]]; then
+            STRIP_FLAG="--no-strip-ytabconfig"
+          fi
+          GLASS_FLAG="--disable-liquid-glass"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.disable_liquid_glass }}" == "false" ]]; then
+            GLASS_FLAG="--no-disable-liquid-glass"
+          fi
+          EXTRA_ARGS=()
+          if [[ -n "${{ inputs.extra_strip_dylibs }}" ]]; then
+            IFS=',' read -ra ARR <<< "${{ inputs.extra_strip_dylibs }}"
+            for d in "${ARR[@]}"; do
+              d_trimmed="$(echo "$d" | xargs)"
+              if [[ -n "$d_trimmed" ]]; then
+                EXTRA_ARGS+=(--strip-dylib "$d_trimmed")
+              fi
+            done
+          fi
+          mkdir -p out
+          python3 scripts/repackage.py repackage \
+            --input upstream.ipa \
+            --tweak "$DEB_PATH" \
+            --output "out/${{ needs.check.outputs.output_filename }}" \
+            --manifest out/manifest.json \
+            $STRIP_FLAG \
+            $GLASS_FLAG \
+            "${EXTRA_ARGS[@]}"
+          ls -lh "out/${{ needs.check.outputs.output_filename }}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ needs.check.outputs.release_tag }}"
+          IPA_FILE="out/${{ needs.check.outputs.output_filename }}"
+          NOTES=$(python3 - <<'PY'
+          import json
+          from pathlib import Path
+          m = json.loads(Path("out/manifest.json").read_text())
+          removed = [Path(x).name for x in m.get("removedFiles", [])]
+          dylibs = m.get("after", {}).get("dylibs", [])
+          lines = [
+              f"## YouTube {m.get('appVersion', '')} + YouMorphe",
+              "",
+              "- **Upstream base:** YouPro (stays in sync with official YouTube)",
+              "- **Auto-fullscreen fix:** Enabled by default (`Prevent Auto-Fullscreen on New Video`)",
+              "- **Per-video quality fix:** Classic resolution picker + direct `Current Video Quality` fallback inside Morphe Settings",
+              "- **iPadOS Liquid Glass / Playlists tab fix:** `UIDesignRequiresCompatibility=true` + runtime channel tab hit-test fix",
+              "- **Settings UX:** Morphe-style categories, plain-English descriptions, search, JSON export/import, diagnostics",
+          ]
+          if removed:
+              lines.append(f"- **Stripped:** {', '.join(f'`{x}`' for x in removed)}")
+          if dylibs:
+              lines.append(f"- **Bundled dylibs:** {', '.join(f'`{x}`' for x in dylibs)}")
+          print("\n".join(lines))
+          PY
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$IPA_FILE" out/manifest.json --clobber
+            gh release edit "$TAG" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$IPA_FILE" out/manifest.json \
+              --title "YouPro Morphe ${{ needs.check.outputs.upstream_version }} (${{ needs.check.outputs.morphe_version }})" \
+              --notes "$NOTES"
+          fi
+
+      - name: Update SideStore source.json & state
+        run: |
+          RELEASE_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BRANCH="${{ github.ref_name }}"
+          DL_URL="https://github.com/${{ github.repository }}/releases/download/${{ needs.check.outputs.release_tag }}/${{ needs.check.outputs.output_filename }}"
+          RAW_SRC="https://raw.githubusercontent.com/${{ github.repository }}/${BRANCH}/source.json"
+          MIN_OS="${{ needs.check.outputs.upstream_min_os }}"
+          python3 scripts/repackage.py update-source \
+            --upstream-version "${{ needs.check.outputs.upstream_version }}" \
+            --morphe-version "${{ needs.check.outputs.morphe_version }}" \
+            --min-os "$MIN_OS" \
+            --release-tag "${{ needs.check.outputs.release_tag }}" \
+            --release-date "$RELEASE_DATE" \
+            --download-url "$DL_URL" \
+            --ipa "out/${{ needs.check.outputs.output_filename }}" \
+            --manifest out/manifest.json \
+            --source-url "$RAW_SRC" \
+            --website-url "https://github.com/${{ github.repository }}"
+
+      - name: Commit updated source.json & state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source.json state/last_upstream.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Update SideStore source to YouPro ${{ needs.check.outputs.upstream_version }} + YouMorphe ${{ needs.check.outputs.morphe_version }} [skip ci]"
+            git push
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: youpro-morphe-${{ needs.check.outputs.upstream_version }}-${{ needs.check.outputs.morphe_version }}
+          path: |
+            tweak/packages/*.deb
+            out/manifest.json

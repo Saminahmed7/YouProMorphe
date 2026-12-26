@@ -1,0 +1,10 @@
+tweak/.theos/
+tweak/packages/
+tweak/obj/
+out/
+*.ipa
+*.deb
+*.dylib
+__pycache__/
+*.pyc
+.DS_Store

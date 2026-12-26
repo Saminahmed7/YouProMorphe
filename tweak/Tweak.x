@@ -1,0 +1,1192 @@
+#import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
+#import <substrate.h>
+#import "YouMorphePrefs.h"
+#import "YouMorpheSettingsViewController.h"
+
+#pragma mark - Minimal Verified Forward Declarations
+
+static const NSInteger kYouMorpheSectionID = 7788;
+static const NSInteger kYTABConfigSectionID = 404;
+static const NSUInteger kYouMorpheGroupType = 'ymrp';
+static const int kYTIconTune = 530; // YT_TUNE from YouTubeHeader/YTIcon.h
+
+@interface YTIIcon : NSObject
+@property (nonatomic, assign, readwrite) int iconType;
+@end
+
+@interface YTSettingsCell : UICollectionViewCell
+@end
+
+@interface YTSettingsSectionItem : NSObject
++ (instancetype)itemWithTitle:(NSString *)title
+             titleDescription:(NSString *)titleDescription
+      accessibilityIdentifier:(NSString *)accessibilityIdentifier
+              detailTextBlock:(id)detailTextBlock
+                  selectBlock:(BOOL (^)(YTSettingsCell *, NSUInteger))selectBlock;
+@end
+
+@interface YTSettingsGroupData : NSObject
+- (instancetype)initWithGroupType:(NSUInteger)groupType;
+@end
+
+@interface YTSettingsViewController : UIViewController
+- (void)setSectionItems:(NSMutableArray *)sectionItems
+            forCategory:(NSInteger)category
+                  title:(NSString *)title
+       titleDescription:(NSString *)titleDescription
+           headerHidden:(BOOL)headerHidden;
+- (void)setSectionItems:(NSMutableArray *)sectionItems
+            forCategory:(NSInteger)category
+                  title:(NSString *)title
+                   icon:(YTIIcon *)icon
+       titleDescription:(NSString *)titleDescription
+           headerHidden:(BOOL)headerHidden;
+@end
+
+@interface YTSettingsSectionItemManager : NSObject
+@end
+
+@interface YTPlayerOverlay : NSObject
+- (NSString *)overlayIdentifier;
+@end
+
+@interface YTMainAppVideoPlayerOverlayViewController : UIViewController
+- (void)setPlaybackRate:(CGFloat)rate;
+@end
+
+@interface MLFormat : NSObject
+- (NSString *)qualityLabel;
+- (int)singleDimensionResolution;
+- (CGFloat)FPS;
+@end
+
+@interface MLQuickMenuVideoQualitySettingFormatConstraint : NSObject
+- (instancetype)initWithVideoQualitySetting:(int)videoQualitySetting
+                      formatSelectionReason:(NSInteger)formatSelectionReason
+                               qualityLabel:(NSString *)qualityLabel;
+@end
+
+@interface YTSingleVideoController : NSObject
+- (NSArray<MLFormat *> *)selectableVideoFormats;
+- (MLFormat *)selectedVideoFormat;
+- (void)setVideoFormatConstraint:(id)constraint;
+@end
+
+@interface YTActionSheetAction : NSObject
+@property (nonatomic, copy, readwrite) id handler;
+@property (nonatomic, strong, readwrite) UIButton *button;
+@end
+
+@interface YTVideoQualitySwitchOriginalController : NSObject
+- (instancetype)initWithParentResponder:(id)responder;
+- (id)parentResponder;
+@end
+
+@interface YTVideoQualitySwitchRedesignedController : NSObject
+- (instancetype)initWithServiceRegistryScope:(id)scope parentResponder:(id)responder;
+- (NSArray *)addRestrictedFormats:(NSArray<MLFormat *> *)formats;
+@end
+
+@interface YTPlayerViewController : UIViewController
+- (NSString *)contentVideoID;
+- (id)activeVideoPlayerOverlay;
+- (YTSingleVideoController *)activeVideo;
+- (void)setActiveCaptionTrack:(id)track;
+@end
+
+@interface YTWatchController : NSObject
+- (void)showFullScreen;
+@end
+
+@interface YTIPivotBarItemRenderer : NSObject
+- (NSString *)pivotIdentifier;
+@end
+
+@interface YTIPivotBarSupportedRenderers : NSObject
+- (YTIPivotBarItemRenderer *)pivotBarItemRenderer;
+- (YTIPivotBarItemRenderer *)pivotBarIconOnlyItemRenderer;
+@end
+
+@interface YTIPivotBarRenderer : NSObject
+- (NSMutableArray<YTIPivotBarSupportedRenderers *> *)itemsArray;
+@end
+
+@interface YTIElementRenderer : NSObject
+@end
+
+#pragma mark - Helpers
+
+static UIViewController *ym_topViewController(void) {
+    UIWindow *keyWindow = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)scene;
+        if (ws.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *w in ws.windows) {
+            if (w.isKeyWindow) {
+                keyWindow = w;
+                break;
+            }
+        }
+        if (!keyWindow && ws.windows.count > 0) {
+            keyWindow = ws.windows.firstObject;
+        }
+        if (keyWindow) break;
+    }
+    UIViewController *vc = keyWindow.rootViewController;
+    while (vc.presentedViewController) {
+        vc = vc.presentedViewController;
+    }
+    return vc;
+}
+
+static void ym_presentMorpheSettings(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = ym_topViewController();
+        if (!presenter) return;
+        YouMorpheSettingsViewController *settingsVC = [[YouMorpheSettingsViewController alloc] init];
+        settingsVC.presentedModally = YES;
+        UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settingsVC];
+        nav.modalPresentationStyle = UIModalPresentationPageSheet;
+        [presenter presentViewController:nav animated:YES completion:nil];
+    });
+}
+
+#pragma mark - Safe Curated & Custom A/B Config Override Engine
+
+static BOOL ym_returnTrue(id self, SEL _cmd) {
+    return YES;
+}
+
+static BOOL ym_returnFalse(id self, SEL _cmd) {
+    return NO;
+}
+
+static BOOL ym_readBoolIMP(id target, SEL selector) {
+    if (!target || !selector) return NO;
+    IMP imp = [target methodForSelector:selector];
+    if (!imp) return NO;
+    BOOL (*fn)(id, SEL) = (BOOL (*)(id, SEL))imp;
+    return fn(target, selector);
+}
+
+static void ym_recordDefaultsAndApplyOverrides(id globalConfig, id coldConfig, id hotConfig) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        YouMorphePrefs *prefs = [YouMorphePrefs shared];
+        NSDictionary<NSString *, id> *instances = @{
+            @"YTGlobalConfig": globalConfig ?: [NSNull null],
+            @"YTColdConfig": coldConfig ?: [NSNull null],
+            @"YTHotConfig": hotConfig ?: [NSNull null],
+        };
+
+        // Record true app defaults for curated flags before applying any overrides.
+        for (YMCuratedFlag *flag in prefs.curatedFlags) {
+            id inst = instances[flag.classNameStr];
+            if (!inst || inst == [NSNull null]) continue;
+            SEL sel = NSSelectorFromString(flag.selectorName);
+            Method m = class_getInstanceMethod([inst class], sel);
+            if (!m) continue;
+            const char *enc = method_getTypeEncoding(m);
+            if (!enc || strcmp(enc, "B16@0:8") != 0) continue;
+            BOOL origVal = ym_readBoolIMP(inst, sel);
+            [prefs recordRuntimeDefault:origVal forFlag:flag.fullKey];
+        }
+
+        // Hook ONLY explicitly overridden flags (untouched flags remain 100% native).
+        NSDictionary<NSString *, NSNumber *> *overrides = [prefs allActiveFlagOverrides];
+        for (NSString *fullKey in overrides) {
+            NSArray<NSString *> *parts = [fullKey componentsSeparatedByString:@"."];
+            if (parts.count != 2) continue;
+            Class cls = objc_getClass(parts[0].UTF8String);
+            if (!cls) continue;
+            SEL sel = NSSelectorFromString(parts[1]);
+            if (!sel) continue;
+            Method m = class_getInstanceMethod(cls, sel);
+            if (!m) continue;
+            const char *enc = method_getTypeEncoding(m);
+            if (!enc || strcmp(enc, "B16@0:8") != 0) continue;
+
+            BOOL forceOn = [overrides[fullKey] boolValue];
+            IMP newImp = forceOn ? (IMP)ym_returnTrue : (IMP)ym_returnFalse;
+            MSHookMessageEx(cls, sel, newImp, NULL);
+        }
+    });
+}
+
+%hook YTAppDelegate
+
+- (BOOL)application:(id)arg1 didFinishLaunchingWithOptions:(id)arg2 {
+    BOOL ret = %orig;
+    id globalConfig = nil;
+    id coldConfig = nil;
+    id hotConfig = nil;
+    @try {
+        globalConfig = [self valueForKey:@"_globalConfig"];
+        coldConfig = [self valueForKey:@"_coldConfig"];
+        hotConfig = [self valueForKey:@"_hotConfig"];
+    } @catch (NSException *ex) {
+        @try {
+            id settings = [self valueForKey:@"_settings"];
+            globalConfig = [settings valueForKey:@"_globalConfig"];
+            coldConfig = [settings valueForKey:@"_coldConfig"];
+            hotConfig = [settings valueForKey:@"_hotConfig"];
+        } @catch (NSException *ex2) {
+            // Safe fallback: skip runtime default capture if ivars change in future YouTube builds.
+        }
+    }
+    ym_recordDefaultsAndApplyOverrides(globalConfig, coldConfig, hotConfig);
+    return ret;
+}
+
+%end
+
+#pragma mark - Auto-Fullscreen Guard State
+
+static CFTimeInterval ym_lastVideoLoadTime = 0;
+static CFTimeInterval ym_lastUserFullscreenIntentTime = 0;
+static CFTimeInterval ym_lastLandscapeRotationTime = 0;
+static UIDeviceOrientation ym_lastOrientation = UIDeviceOrientationUnknown;
+__weak static YTPlayerViewController *ym_activePlayerVC = nil;
+
+#pragma mark - Active Player Per-Video Quality Bridges
+
+static NSArray<MLFormat *> *ym_sortedUniqueVideoFormats(void) {
+    YTPlayerViewController *player = ym_activePlayerVC;
+    if (!player || ![player respondsToSelector:@selector(activeVideo)]) return @[];
+    @try {
+        YTSingleVideoController *video = [player activeVideo];
+        if (!video || ![video respondsToSelector:@selector(selectableVideoFormats)]) return @[];
+        NSArray<MLFormat *> *formats = [video selectableVideoFormats];
+        if (formats.count == 0) return @[];
+
+        NSMutableDictionary<NSString *, MLFormat *> *byLabel = [NSMutableDictionary dictionary];
+        for (MLFormat *fmt in formats) {
+            if (![fmt respondsToSelector:@selector(qualityLabel)]) continue;
+            NSString *label = [fmt qualityLabel];
+            if (label.length == 0) continue;
+            if (!byLabel[label]) byLabel[label] = fmt;
+        }
+        return [byLabel.allValues sortedArrayUsingComparator:^NSComparisonResult(MLFormat *a, MLFormat *b) {
+            int ra = [a respondsToSelector:@selector(singleDimensionResolution)] ? [a singleDimensionResolution] : 0;
+            int rb = [b respondsToSelector:@selector(singleDimensionResolution)] ? [b singleDimensionResolution] : 0;
+            if (ra != rb) return ra > rb ? NSOrderedAscending : NSOrderedDescending;
+            CGFloat fa = [a respondsToSelector:@selector(FPS)] ? [a FPS] : 0;
+            CGFloat fb = [b respondsToSelector:@selector(FPS)] ? [b FPS] : 0;
+            if (fabs(fa - fb) > 0.1) return fa > fb ? NSOrderedAscending : NSOrderedDescending;
+            return [[b qualityLabel] compare:[a qualityLabel]];
+        }];
+    } @catch (NSException *ex) {
+        return @[];
+    }
+}
+
+NSArray<NSString *> *ym_getCurrentVideoQualityLabels(void) {
+    NSArray<MLFormat *> *sorted = ym_sortedUniqueVideoFormats();
+    NSMutableArray<NSString *> *labels = [NSMutableArray arrayWithCapacity:sorted.count];
+    for (MLFormat *fmt in sorted) {
+        NSString *lbl = [fmt qualityLabel];
+        if (lbl.length > 0) [labels addObject:lbl];
+    }
+    return labels;
+}
+
+NSString *ym_getCurrentVideoSelectedQualityLabel(void) {
+    YTPlayerViewController *player = ym_activePlayerVC;
+    if (!player || ![player respondsToSelector:@selector(activeVideo)]) return nil;
+    @try {
+        YTSingleVideoController *video = [player activeVideo];
+        if (!video || ![video respondsToSelector:@selector(selectedVideoFormat)]) return nil;
+        MLFormat *selected = [video selectedVideoFormat];
+        if (selected && [selected respondsToSelector:@selector(qualityLabel)]) {
+            return [selected qualityLabel];
+        }
+    } @catch (NSException *ex) {}
+    return nil;
+}
+
+BOOL ym_applyCurrentVideoQualityLabel(NSString *label) {
+    YTPlayerViewController *player = ym_activePlayerVC;
+    if (!player || ![player respondsToSelector:@selector(activeVideo)]) return NO;
+    @try {
+        YTSingleVideoController *video = [player activeVideo];
+        if (!video || ![video respondsToSelector:@selector(setVideoFormatConstraint:)]) return NO;
+        Class constraintCls = objc_getClass("MLQuickMenuVideoQualitySettingFormatConstraint");
+        if (!constraintCls) return NO;
+        MLQuickMenuVideoQualitySettingFormatConstraint *fc = [constraintCls alloc];
+        if (![fc respondsToSelector:@selector(initWithVideoQualitySetting:formatSelectionReason:qualityLabel:)]) {
+            return NO;
+        }
+        int mode = label.length > 0 ? 3 : 0; // 3 = exact label, 0 = Auto
+        fc = [fc initWithVideoQualitySetting:mode formatSelectionReason:2 qualityLabel:label];
+        [video setVideoFormatConstraint:fc];
+        return YES;
+    } @catch (NSException *ex) {
+        return NO;
+    }
+}
+
+static void ym_orientationChanged(NSNotification *note) {
+    UIDeviceOrientation current = [UIDevice currentDevice].orientation;
+    if (UIDeviceOrientationIsValidInterfaceOrientation(current)) {
+        if (UIDeviceOrientationIsLandscape(current) && !UIDeviceOrientationIsLandscape(ym_lastOrientation)) {
+            ym_lastLandscapeRotationTime = CACurrentMediaTime();
+            [[YouMorphePrefs shared] logFullscreenEvent:@"deviceRotatedToLandscape"];
+        }
+        ym_lastOrientation = current;
+    }
+}
+
+static BOOL ym_shouldBlockFullscreen(NSString *source) {
+    YouMorphePrefs *prefs = [YouMorphePrefs shared];
+    CFTimeInterval now = CACurrentMediaTime();
+    CFTimeInterval elapsed = ym_lastVideoLoadTime > 0 ? (now - ym_lastVideoLoadTime) : 999.0;
+    double guard = [prefs doubleForKey:kYMAutoFullscreenGuardSeconds];
+
+    BOOL userIntent = (ym_lastUserFullscreenIntentTime > 0 && (now - ym_lastUserFullscreenIntentTime) < 2.0);
+    BOOL rotatedAfterLoad = (ym_lastLandscapeRotationTime >= ym_lastVideoLoadTime &&
+                             ym_lastLandscapeRotationTime > 0 &&
+                             (now - ym_lastLandscapeRotationTime) < 2.0);
+
+    if (![prefs boolForKey:kYMPreventAutoFullscreen]) {
+        [prefs logFullscreenEvent:[NSString stringWithFormat:@"ALLOWED (guard off) %@ (%.2fs after load)", source, elapsed]];
+        return NO;
+    }
+
+    if (userIntent) {
+        [prefs logFullscreenEvent:[NSString stringWithFormat:@"ALLOWED (user tap) %@ (%.2fs after load)", source, elapsed]];
+        return NO;
+    }
+
+    if (rotatedAfterLoad) {
+        [prefs logFullscreenEvent:[NSString stringWithFormat:@"ALLOWED (device rotate) %@ (%.2fs after load)", source, elapsed]];
+        return NO;
+    }
+
+    if (ym_lastVideoLoadTime > 0 && elapsed < guard) {
+        [prefs logFullscreenEvent:[NSString stringWithFormat:@"BLOCKED %@ (%.2fs < %.1fs guard)", source, elapsed, guard]];
+        return YES;
+    }
+
+    [prefs logFullscreenEvent:[NSString stringWithFormat:@"ALLOWED (past guard) %@ (%.2fs >= %.1fs)", source, elapsed, guard]];
+    return NO;
+}
+
+#pragma mark - Settings Integration (Classic + Cairo Grouped Settings)
+
+%hook YTAppSettingsPresentationData
+
++ (NSArray<NSNumber *> *)settingsCategoryOrder {
+    NSArray<NSNumber *> *order = %orig;
+    if (!order) return order;
+    NSMutableArray<NSNumber *> *mutableOrder = [order mutableCopy];
+
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideRawABSection]) {
+        [mutableOrder removeObject:@(kYTABConfigSectionID)];
+    }
+
+    if (![mutableOrder containsObject:@(kYouMorpheSectionID)]) {
+        NSUInteger insertIndex = [mutableOrder indexOfObject:@(1)];
+        if (insertIndex != NSNotFound) {
+            [mutableOrder insertObject:@(kYouMorpheSectionID) atIndex:insertIndex + 1];
+        } else {
+            [mutableOrder insertObject:@(kYouMorpheSectionID) atIndex:0];
+        }
+    }
+    return [mutableOrder copy];
+}
+
+%end
+
+%hook YTAppSettingsGroupPresentationData
+
++ (NSArray<YTSettingsGroupData *> *)orderedGroups {
+    NSArray<YTSettingsGroupData *> *groups = %orig;
+    if (!groups) return groups;
+    NSMutableArray<YTSettingsGroupData *> *mutableGroups = [groups mutableCopy];
+    Class groupCls = %c(YTSettingsGroupData);
+    if (groupCls) {
+        BOOL alreadyPresent = NO;
+        for (id g in mutableGroups) {
+            @try {
+                if ([[g valueForKey:@"type"] unsignedIntegerValue] == kYouMorpheGroupType) {
+                    alreadyPresent = YES;
+                    break;
+                }
+            } @catch (NSException *ex) {}
+        }
+        if (!alreadyPresent) {
+            YTSettingsGroupData *morpheGroup = [[groupCls alloc] initWithGroupType:kYouMorpheGroupType];
+            if (morpheGroup) {
+                [mutableGroups insertObject:morpheGroup atIndex:0];
+            }
+        }
+    }
+    return [mutableGroups copy];
+}
+
+%end
+
+%hook YTSettingsGroupData
+
+- (NSString *)titleForSettingGroupType:(NSUInteger)type {
+    if (type == kYouMorpheGroupType) {
+        return @"Morphe";
+    }
+    return %orig;
+}
+
+- (NSArray<NSNumber *> *)orderedCategoriesForGroupType:(NSUInteger)type {
+    if (type == kYouMorpheGroupType) {
+        return @[@(kYouMorpheSectionID)];
+    }
+    NSArray<NSNumber *> *cats = %orig;
+    if (cats && [[YouMorphePrefs shared] boolForKey:kYMHideRawABSection] && [cats containsObject:@(kYTABConfigSectionID)]) {
+        NSMutableArray<NSNumber *> *filtered = [cats mutableCopy];
+        [filtered removeObject:@(kYTABConfigSectionID)];
+        return [filtered copy];
+    }
+    return cats;
+}
+
+%end
+
+%hook YTSettingsSectionItemManager
+
+%new
+- (void)ym_updateMorpheSection {
+    YTSettingsViewController *delegate = nil;
+    @try {
+        delegate = [self valueForKey:@"_dataDelegate"];
+    } @catch (NSException *ex) {
+        return;
+    }
+    if (!delegate) return;
+
+    Class itemCls = %c(YTSettingsSectionItem);
+    if (!itemCls) return;
+
+    YTSettingsSectionItem *openItem = [itemCls itemWithTitle:@"Morphe Settings"
+                                            titleDescription:@"Plain-English settings, auto-fullscreen fix, curated A/B & backup"
+                                     accessibilityIdentifier:@"YouMorpheSettingsEntry"
+                                             detailTextBlock:nil
+                                                 selectBlock:^BOOL(YTSettingsCell *cell, NSUInteger arg1) {
+                                                     ym_presentMorpheSettings();
+                                                     return YES;
+                                                 }];
+    NSMutableArray *items = openItem ? [NSMutableArray arrayWithObject:openItem] : [NSMutableArray array];
+
+    if ([delegate respondsToSelector:@selector(setSectionItems:forCategory:title:icon:titleDescription:headerHidden:)]) {
+        YTIIcon *icon = [%c(YTIIcon) new];
+        icon.iconType = kYTIconTune;
+        [delegate setSectionItems:items
+                      forCategory:kYouMorpheSectionID
+                            title:@"Morphe Settings"
+                             icon:icon
+                 titleDescription:nil
+                     headerHidden:NO];
+    } else if ([delegate respondsToSelector:@selector(setSectionItems:forCategory:title:titleDescription:headerHidden:)]) {
+        [delegate setSectionItems:items
+                      forCategory:kYouMorpheSectionID
+                            title:@"Morphe Settings"
+                 titleDescription:nil
+                     headerHidden:NO];
+    }
+}
+
+- (void)updateSectionForCategory:(NSUInteger)category withEntry:(id)entry {
+    if (category == kYouMorpheSectionID) {
+        [self ym_updateMorpheSection];
+        return;
+    }
+    if (category == kYTABConfigSectionID && [[YouMorphePrefs shared] boolForKey:kYMHideRawABSection]) {
+        YTSettingsViewController *delegate = nil;
+        @try {
+            delegate = [self valueForKey:@"_dataDelegate"];
+        } @catch (NSException *ex) {}
+        if ([delegate respondsToSelector:@selector(setSectionItems:forCategory:title:titleDescription:headerHidden:)]) {
+            [delegate setSectionItems:[NSMutableArray array]
+                          forCategory:kYTABConfigSectionID
+                                title:@""
+                     titleDescription:nil
+                         headerHidden:YES];
+        }
+        return;
+    }
+    %orig;
+}
+
+%end
+
+#pragma mark - Player & Auto-Fullscreen Prevention Hooks
+
+%hook YTWatchController
+
+- (void)showFullScreen {
+    if (ym_shouldBlockFullscreen(@"YTWatchController.showFullScreen")) {
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook YTWatchViewController
+
+- (NSUInteger)allowedFullScreenOrientations {
+    YouMorphePrefs *prefs = [YouMorphePrefs shared];
+    if ([prefs boolForKey:kYMPortraitFullscreen]) {
+        return UIInterfaceOrientationMaskAllButUpsideDown;
+    }
+    if ([prefs boolForKey:kYMForceLandscapeRight]) {
+        return UIInterfaceOrientationMaskLandscapeRight;
+    }
+    return %orig;
+}
+
+%end
+
+%hook YTPlayerViewController
+
+- (void)loadWithPlayerTransition:(id)arg1 playbackConfig:(id)arg2 {
+    %orig;
+
+    ym_activePlayerVC = self;
+    ym_lastVideoLoadTime = CACurrentMediaTime();
+    YouMorphePrefs *prefs = [YouMorphePrefs shared];
+    [prefs logFullscreenEvent:@"YTPlayerViewController.loadWithPlayerTransition"];
+
+    double defaultSpeed = [prefs doubleForKey:kYMDefaultPlaybackSpeed];
+    if (defaultSpeed > 0.0) {
+        [self performSelector:@selector(ym_applyAutoSpeed) withObject:nil afterDelay:0.75];
+    }
+    if ([prefs boolForKey:kYMDisableAutoCaptions]) {
+        [self performSelector:@selector(ym_turnOffCaptions) withObject:nil afterDelay:1.0];
+    }
+    if ([prefs boolForKey:kYMOpenShortsAsRegularVideo]) {
+        [self performSelector:@selector(ym_openShortAsRegular) withObject:nil afterDelay:0.6];
+    }
+}
+
+- (void)didPressToggleFullscreen {
+    if (ym_shouldBlockFullscreen(@"YTPlayerViewController.didPressToggleFullscreen")) {
+        return;
+    }
+    %orig;
+}
+
+- (void)setPlayerViewLayout:(int)layout {
+    [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"YTPlayerViewController.setPlayerViewLayout:%d", layout]];
+    %orig;
+}
+
+%new
+- (void)ym_applyAutoSpeed {
+    @try {
+        double speed = [[YouMorphePrefs shared] doubleForKey:kYMDefaultPlaybackSpeed];
+        if (speed <= 0.0) return;
+        id overlay = [self activeVideoPlayerOverlay];
+        if ([overlay isKindOfClass:NSClassFromString(@"YTMainAppVideoPlayerOverlayViewController")] &&
+            [self.view.superview isKindOfClass:NSClassFromString(@"YTWatchView")] &&
+            [overlay respondsToSelector:@selector(setPlaybackRate:)]) {
+            [(YTMainAppVideoPlayerOverlayViewController *)overlay setPlaybackRate:(CGFloat)speed];
+        }
+    } @catch (NSException *ex) {}
+}
+
+%new
+- (void)ym_turnOffCaptions {
+    @try {
+        if ([self.view.superview isKindOfClass:NSClassFromString(@"YTWatchView")] &&
+            [self respondsToSelector:@selector(setActiveCaptionTrack:)]) {
+            [self setActiveCaptionTrack:nil];
+        }
+    } @catch (NSException *ex) {}
+}
+
+%new
+- (void)ym_openShortAsRegular {
+    @try {
+        NSString *vid = [self contentVideoID];
+        if (vid.length > 0 && [self.parentViewController isKindOfClass:NSClassFromString(@"YTShortsPlayerViewController")]) {
+            NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"vnd.youtube://%@", vid]];
+            if (url && [[UIApplication sharedApplication] canOpenURL:url]) {
+                [[UIApplication sharedApplication] openURL:url options:@{} completionHandler:nil];
+            }
+        }
+    } @catch (NSException *ex) {}
+}
+
+%end
+
+%hook YTMainAppVideoPlayerOverlayViewController
+
+- (BOOL)allowDoubleTapToSeekGestureRecognizer {
+    return [[YouMorphePrefs shared] boolForKey:kYMDisableDoubleTapSeek] ? NO : %orig;
+}
+
+- (BOOL)allowTwoFingerDoubleTapGestureRecognizer {
+    return [[YouMorphePrefs shared] boolForKey:kYMDisableTwoFingerChapterSeek] ? NO : %orig;
+}
+
+- (void)didPressFullscreen:(id)sender {
+    ym_lastUserFullscreenIntentTime = CACurrentMediaTime();
+    [[YouMorphePrefs shared] logFullscreenEvent:@"userTap didPressFullscreen:"];
+    %orig;
+}
+
+- (void)didPressFullScreen:(id)sender {
+    ym_lastUserFullscreenIntentTime = CACurrentMediaTime();
+    [[YouMorphePrefs shared] logFullscreenEvent:@"userTap didPressFullScreen:"];
+    %orig;
+}
+
+- (void)setPaidContentWithPlayerData:(id)data {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHidePaidPromotionCards]) return;
+    %orig;
+}
+
+- (void)playerOverlayProvider:(id)provider didInsertPlayerOverlay:(YTPlayerOverlay *)overlay {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHidePaidPromotionCards] &&
+        [overlay respondsToSelector:@selector(overlayIdentifier)] &&
+        [[overlay overlayIdentifier] isEqualToString:@"player_overlay_paid_content"]) {
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook YTInlineMutedPlaybackPlayerOverlayViewController
+
+- (void)setPaidContentWithPlayerData:(id)data {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHidePaidPromotionCards]) return;
+    %orig;
+}
+
+%end
+
+%hook YTCreatorEndscreenView
+
+- (void)setHidden:(BOOL)hidden {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideEndscreenCards]) {
+        %orig(YES);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook YTFullscreenActionsView
+
+- (BOOL)enabled {
+    return [[YouMorphePrefs shared] boolForKey:kYMHideFullscreenActions] ? NO : %orig;
+}
+
+- (void)setEnabled:(BOOL)enabled {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideFullscreenActions]) {
+        %orig(NO);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook YTFullscreenEngagementOverlayController
+
+- (void)setRelatedVideosVisible:(BOOL)visible {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideRelatedOnFinish]) {
+        %orig(NO);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook YTInlinePlayerBarContainerView
+
+- (void)setPlayerBarAlpha:(CGFloat)alpha {
+    if ([[YouMorphePrefs shared] boolForKey:kYMPersistentProgressBar]) {
+        %orig(1.0);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+#pragma mark - Video & Playback Hooks
+
+%hook YTPlaybackConfig
+
+- (void)setStartPlayback:(BOOL)startPlayback {
+    if ([[YouMorphePrefs shared] boolForKey:kYMDisableAutoplay]) {
+        %orig(NO);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook YTMainAppControlsOverlayView
+
+- (void)setAutoplaySwitchButtonRenderer:(id)renderer {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideAutoplaySwitch]) return;
+    %orig;
+}
+
+- (void)setClosedCaptionsOrSubtitlesButtonAvailable:(BOOL)available {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideSubtitlesButton]) {
+        %orig(NO);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook YTAnnotationsViewController
+
+- (void)loadFeaturedChannelWatermark {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideChannelWatermark]) return;
+    %orig;
+}
+
+%end
+
+%hook YTMainAppVideoPlayerOverlayView
+
+- (BOOL)isWatermarkEnabled {
+    return [[YouMorphePrefs shared] boolForKey:kYMHideChannelWatermark] ? NO : %orig;
+}
+
+%end
+
+#pragma mark - Shorts & Navigation / Feed Hooks
+
+%hook YTPivotBarView
+
+- (void)setRenderer:(YTIPivotBarRenderer *)renderer {
+    YouMorphePrefs *prefs = [YouMorphePrefs shared];
+    BOOL hideShorts = [prefs boolForKey:kYMHideShortsTab];
+    BOOL hideCreate = [prefs boolForKey:kYMHideCreateTab];
+
+    if ((hideShorts || hideCreate) && [renderer respondsToSelector:@selector(itemsArray)]) {
+        NSMutableArray<YTIPivotBarSupportedRenderers *> *items = [renderer itemsArray];
+        if (items) {
+            NSIndexSet *toRemove = [items indexesOfObjectsPassingTest:^BOOL(YTIPivotBarSupportedRenderers *entry, NSUInteger idx, BOOL *stop) {
+                @try {
+                    if (hideShorts && [entry respondsToSelector:@selector(pivotBarItemRenderer)]) {
+                        NSString *pid = [[entry pivotBarItemRenderer] pivotIdentifier];
+                        if ([pid isEqualToString:@"FEshorts"]) return YES;
+                    }
+                    if (hideCreate && [entry respondsToSelector:@selector(pivotBarIconOnlyItemRenderer)]) {
+                        NSString *pid = [[entry pivotBarIconOnlyItemRenderer] pivotIdentifier];
+                        if ([pid isEqualToString:@"FEuploads"]) return YES;
+                    }
+                } @catch (NSException *ex) {}
+                return NO;
+            }];
+            if (toRemove.count > 0) {
+                [items removeObjectsAtIndexes:toRemove];
+            }
+        }
+    }
+    %orig;
+}
+
+%end
+
+%hook YTIElementRenderer
+
+- (NSData *)elementData {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideShortsInFeed]) {
+        NSString *desc = [self description];
+        if (desc && ([desc containsString:@"shorts_shelf.eml"] ||
+                     [desc containsString:@"shorts_video_cell.eml"] ||
+                     [desc containsString:@"6Shorts"]) &&
+            ![desc containsString:@"history*"]) {
+            return nil;
+        }
+    }
+    return %orig;
+}
+
+%end
+
+%hook MDXPlaybackRouteButtonController
+
+- (BOOL)isPersistentCastIconEnabled {
+    return [[YouMorphePrefs shared] boolForKey:kYMHideCastButton] ? NO : %orig;
+}
+
+- (void)updateRouteButton:(id)arg1 {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideCastButton]) return;
+    %orig;
+}
+
+- (void)updateAllRouteButtons {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideCastButton]) return;
+    %orig;
+}
+
+%end
+
+%hook YTSettings
+
+- (void)setDisableMDXDeviceDiscovery:(BOOL)disabled {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideCastButton]) {
+        %orig(YES);
+        return;
+    }
+    %orig;
+}
+
+%end
+
+%hook YTRightNavigationButtons
+
+- (void)layoutSubviews {
+    %orig;
+    YouMorphePrefs *prefs = [YouMorphePrefs shared];
+    BOOL hideNotifs = [prefs boolForKey:kYMHideNotificationsButton];
+    BOOL hideSearch = [prefs boolForKey:kYMHideSearchButton];
+    BOOL hideVoice  = [prefs boolForKey:kYMHideVoiceSearchButton];
+    BOOL hideCast   = [prefs boolForKey:kYMHideCastButton];
+
+    if (!hideNotifs && !hideSearch && !hideVoice && !hideCast) return;
+
+    @try {
+        if (hideNotifs) {
+            UIView *btn = [self valueForKey:@"_notificationButton"];
+            if ([btn isKindOfClass:[UIView class]]) btn.hidden = YES;
+        }
+    } @catch (NSException *ex) {}
+
+    @try {
+        if (hideSearch) {
+            UIView *btn = [self valueForKey:@"_searchButton"];
+            if ([btn isKindOfClass:[UIView class]]) btn.hidden = YES;
+        }
+    } @catch (NSException *ex) {}
+
+    for (UIView *subview in self.subviews) {
+        if (hideCast && [subview.accessibilityIdentifier isEqualToString:@"id.mdx.playbackroute.button"]) {
+            subview.hidden = YES;
+        }
+        NSString *voiceAccessLabel = NSLocalizedString(@"search.voice.access", nil);
+        if (hideVoice && subview.accessibilityLabel &&
+            ([subview.accessibilityLabel isEqualToString:voiceAccessLabel] ||
+             [subview.accessibilityLabel localizedCaseInsensitiveContainsString:@"voice search"])) {
+            subview.hidden = YES;
+        }
+    }
+}
+
+%end
+
+%hook YTSearchViewController
+
+- (void)viewDidLoad {
+    %orig;
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideVoiceSearchButton]) {
+        @try {
+            [self setValue:@NO forKey:@"_isVoiceSearchAllowed"];
+        } @catch (NSException *ex) {}
+    }
+}
+
+%end
+
+%hook YTHUDMessageView
+
+- (id)initWithMessage:(id)arg1 dismissHandler:(id)arg2 {
+    if ([[YouMorphePrefs shared] boolForKey:kYMHideHUDMessages]) return nil;
+    return %orig;
+}
+
+%end
+
+#pragma mark - Classic Per-Video Quality Picker (PoomSmart/YTClassicVideoQuality pattern)
+
+%hook YTIMediaQualitySettingsHotConfig
+
+%new(B@:)
+- (BOOL)enableQuickMenuVideoQualitySettings {
+    return ![[YouMorphePrefs shared] boolForKey:kYMClassicPerVideoQuality];
+}
+
+- (BOOL)enablePersistentVideoQualitySettings {
+    if ([[YouMorphePrefs shared] boolForKey:kYMClassicPerVideoQuality]) return NO;
+    return %orig;
+}
+
+%end
+
+%hook YTVideoQualitySwitchControllerFactory
+
+- (id)videoQualitySwitchControllerWithParentResponder:(id)responder {
+    if ([[YouMorphePrefs shared] boolForKey:kYMClassicPerVideoQuality]) {
+        Class originalCls = %c(YTVideoQualitySwitchOriginalController);
+        if (originalCls) {
+            id instance = [originalCls alloc];
+            if ([instance respondsToSelector:@selector(initWithParentResponder:)]) {
+                return [instance initWithParentResponder:responder];
+            }
+        }
+    }
+    return %orig;
+}
+
+%end
+
+%hook YTVideoQualitySwitchOriginalController
+
+%property (nonatomic, strong) id ym_redesignedController;
+
+- (void)setUserSelectableFormats:(NSArray<MLFormat *> *)formats {
+    if (![[YouMorphePrefs shared] boolForKey:kYMClassicPerVideoQuality]) {
+        %orig;
+        return;
+    }
+    NSArray<MLFormat *> *newFormats = formats;
+    @try {
+        id video = [self valueForKey:@"_video"];
+        id redesigned = [self valueForKey:@"ym_redesignedController"];
+        if (!redesigned && video) {
+            id scope = [video valueForKey:@"_serviceRegistryScope"];
+            Class redesignedCls = %c(YTVideoQualitySwitchRedesignedController);
+            if (scope && redesignedCls && [self respondsToSelector:@selector(parentResponder)]) {
+                id candidate = [redesignedCls alloc];
+                if ([candidate respondsToSelector:@selector(initWithServiceRegistryScope:parentResponder:)]) {
+                    redesigned = [candidate initWithServiceRegistryScope:scope parentResponder:[(YTVideoQualitySwitchOriginalController *)self parentResponder]];
+                    [self setValue:redesigned forKey:@"ym_redesignedController"];
+                }
+            }
+        }
+        if (redesigned) {
+            [redesigned setValue:video forKey:@"_video"];
+            if ([redesigned respondsToSelector:@selector(addRestrictedFormats:)]) {
+                NSArray<MLFormat *> *augmented = [(YTVideoQualitySwitchRedesignedController *)redesigned addRestrictedFormats:formats];
+                if (augmented.count > 0) newFormats = augmented;
+            }
+        }
+    } @catch (NSException *ex) {
+        newFormats = formats;
+    }
+    %orig(newFormats);
+}
+
+- (void)dealloc {
+    @try {
+        [self setValue:nil forKey:@"ym_redesignedController"];
+    } @catch (NSException *ex) {}
+    %orig;
+}
+
+%end
+
+static id ym_callNoArgId(id target, SEL sel) {
+    if (!target || !sel || ![target respondsToSelector:sel]) return nil;
+    id (*fn)(id, SEL) = (id (*)(id, SEL))[target methodForSelector:sel];
+    return fn ? fn(target, sel) : nil;
+}
+
+static void ym_callOneArgVoid(id target, SEL sel, id arg) {
+    if (!target || !sel || ![target respondsToSelector:sel]) return;
+    void (*fn)(id, SEL, id) = (void (*)(id, SEL, id))[target methodForSelector:sel];
+    if (fn) fn(target, sel, arg);
+}
+
+%hook YTMenuController
+
+- (NSMutableArray<YTActionSheetAction *> *)actionsForRenderers:(NSMutableArray *)renderers
+                                                      fromView:(UIView *)fromView
+                                                         entry:(id)entry
+                                                shouldLogItems:(BOOL)shouldLogItems
+                                                firstResponder:(id)firstResponder {
+    NSMutableArray<YTActionSheetAction *> *actions = %orig;
+    if (![[YouMorphePrefs shared] boolForKey:kYMClassicPerVideoQuality] || !actions || !renderers) {
+        return actions;
+    }
+    @try {
+        NSUInteger index = [renderers indexOfObjectPassingTest:^BOOL(id renderer, NSUInteger idx, BOOL *stop) {
+            @try {
+                id er = ym_callNoArgId(renderer, @selector(elementRenderer));
+                id opts = ym_callNoArgId(er, @selector(compatibilityOptions));
+                if (!opts || ![opts respondsToSelector:@selector(messageForFieldNumber:)]) return NO;
+                id (*msgFn)(id, SEL, int) = (id (*)(id, SEL, int))[opts methodForSelector:@selector(messageForFieldNumber:)];
+                id ext = msgFn(opts, @selector(messageForFieldNumber:), 396644439);
+                NSString *ident = ym_callNoArgId(ext, @selector(menuItemIdentifier));
+                if ([ident isKindOfClass:[NSString class]] && [ident isEqualToString:@"menu_item_video_quality"]) {
+                    *stop = YES;
+                    return YES;
+                }
+            } @catch (NSException *ex) {}
+            return NO;
+        }];
+
+        if (index != NSNotFound && index < actions.count && [firstResponder respondsToSelector:@selector(didPressVideoQuality:)]) {
+            YTActionSheetAction *action = actions[index];
+            __weak id weakResponder = firstResponder;
+            __weak UIView *weakFromView = fromView;
+            action.handler = ^{
+                id strongResponder = weakResponder;
+                ym_callOneArgVoid(strongResponder, @selector(didPressVideoQuality:), weakFromView);
+            };
+            @try {
+                UIView *elementView = [action.button valueForKey:@"_elementView"];
+                if ([elementView isKindOfClass:[UIView class]]) {
+                    elementView.userInteractionEnabled = NO;
+                }
+            } @catch (NSException *ex) {}
+        }
+    } @catch (NSException *ex) {}
+    return actions;
+}
+
+%end
+
+#pragma mark - iPadOS Liquid Glass Channel Tab / Playlist Hit-Test Fix
+
+static BOOL ym_inTabHitTest = NO;
+
+static BOOL ym_isLikelyTabOverlayView(UIView *view) {
+    if (!view || view.hidden || view.alpha <= 0.05 || !view.userInteractionEnabled) return NO;
+    CGRect b = view.bounds;
+    if (b.size.height < 24.0 || b.size.height > 160.0 || b.size.width < 100.0) return NO;
+
+    NSString *clsName = NSStringFromClass([view class]);
+    if (!clsName) return NO;
+    static NSArray<NSString *> *markers = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        markers = @[
+            @"TabTitles", @"ChipCloud", @"FeedHeader", @"PageHeader",
+            @"PivotBar", @"Segment", @"Glass", @"VisualEffectView",
+            @"FloatingTab", @"HeaderView", @"TabBar"
+        ];
+    });
+    for (NSString *m in markers) {
+        if ([clsName rangeOfString:m options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL ym_isChannelTabLabel(NSString *text) {
+    if (text.length == 0 || text.length > 28) return NO;
+    static NSSet<NSString *> *labels = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        labels = [NSSet setWithArray:@[
+            @"home", @"videos", @"shorts", @"live", @"playlists",
+            @"playlist", @"podcasts", @"releases", @"community", @"posts",
+            @"courses", @"store", @"about"
+        ]];
+    });
+    return [labels containsObject:text.lowercaseString];
+}
+
+static UIView *ym_findInteractiveTabTarget(UIView *root, CGPoint ptInRoot, int depth) {
+    if (!root || root.hidden || root.alpha <= 0.05 || depth > 5) return nil;
+    if (!CGRectContainsPoint(root.bounds, ptInRoot)) return nil;
+
+    // Inspect children in reverse z-order first so topmost interactive control wins.
+    for (UIView *sub in [root.subviews reverseObjectEnumerator]) {
+        CGPoint subPt = [sub convertPoint:ptInRoot fromView:root];
+        UIView *found = ym_findInteractiveTabTarget(sub, subPt, depth + 1);
+        if (found) return found;
+    }
+
+    if ([root isKindOfClass:[UIControl class]] && root.userInteractionEnabled) {
+        return root;
+    }
+    if ([root isKindOfClass:[UICollectionViewCell class]] && root.userInteractionEnabled) {
+        return root;
+    }
+    if (root.accessibilityLabel && ym_isChannelTabLabel(root.accessibilityLabel) && root.userInteractionEnabled) {
+        return root;
+    }
+    return nil;
+}
+
+%hook UICollectionView
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (ym_inTabHitTest ||
+        ![NSThread isMainThread] ||
+        !event ||
+        event.type != UIEventTypeTouches ||
+        !self.window ||
+        self.hidden ||
+        self.alpha <= 0.05 ||
+        ![[YouMorphePrefs shared] boolForKey:kYMFixChannelTabTouches]) {
+        return %orig;
+    }
+
+    // Never interfere with short horizontal tab-bar collection views themselves.
+    if ([self.collectionViewLayout isKindOfClass:[UICollectionViewFlowLayout class]]) {
+        UICollectionViewFlowLayout *fl = (UICollectionViewFlowLayout *)self.collectionViewLayout;
+        if (fl.scrollDirection == UICollectionViewScrollDirectionHorizontal && self.bounds.size.height < 96.0) {
+            return %orig;
+        }
+    }
+
+    UIView *container = self.superview;
+    int levels = 0;
+    ym_inTabHitTest = YES;
+    @try {
+        while (container && ![container isKindOfClass:[UIWindow class]] && levels < 4) {
+            for (UIView *sibling in [container.subviews reverseObjectEnumerator]) {
+                if (sibling == self || [self isDescendantOfView:sibling] || [sibling isDescendantOfView:self]) {
+                    continue;
+                }
+                if (!ym_isLikelyTabOverlayView(sibling)) continue;
+                CGPoint ptInSibling = [sibling convertPoint:point fromView:self];
+                if (!CGRectContainsPoint(sibling.bounds, ptInSibling)) continue;
+
+                UIView *hit = [sibling hitTest:ptInSibling withEvent:event];
+                if (hit && hit != sibling && hit != self && ![hit isDescendantOfView:self]) {
+                    [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"tabHitFix redirected to %@", NSStringFromClass([hit class])]];
+                    return hit;
+                }
+                // Fallback for _UITouchPassthroughView / glass wrappers returning nil on valid tab buttons.
+                UIView *fallback = ym_findInteractiveTabTarget(sibling, ptInSibling, 0);
+                if (fallback && fallback != self && ![fallback isDescendantOfView:self]) {
+                    [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"tabHitFix fallback to %@", NSStringFromClass([fallback class])]];
+                    return fallback;
+                }
+            }
+            container = container.superview;
+            levels++;
+        }
+    } @finally {
+        ym_inTabHitTest = NO;
+    }
+
+    return %orig;
+}
+
+%end
+
+#pragma mark - Constructor
+
+%ctor {
+    [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
+    ym_lastOrientation = [UIDevice currentDevice].orientation;
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIDeviceOrientationDidChangeNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification *note) {
+                                                      ym_orientationChanged(note);
+                                                  }];
+    %init;
+}

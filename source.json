@@ -1,0 +1,13 @@
+{
+  "name": "YouPro Morphe",
+  "identifier": "com.youmorphe.youpro",
+  "apiVersion": "v2",
+  "subtitle": "Auto-updated YouPro + Morphe-style Settings",
+  "description": "Automatically follows upstream YouPro updates (to stay in sync with official YouTube), strips raw YTABConfig A/B clutter, fixes auto-fullscreen on video start, and adds clean Morphe-style settings with backup/restore.",
+  "iconURL": "https://raw.githubusercontent.com/mrdrvt99/Altstore-Repository/main/assets/YouTube.png",
+  "website": "https://github.com/Saminahmed7/YouProMorphe",
+  "sourceURL": "https://raw.githubusercontent.com/Saminahmed7/YouProMorphe/main/source.json",
+  "tintColor": "FF0000",
+  "apps": [],
+  "news": []
+}
