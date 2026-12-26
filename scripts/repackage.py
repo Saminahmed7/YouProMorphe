@@ -403,6 +403,12 @@ def cmd_repackage(args: argparse.Namespace) -> int:
             needs_repack = True
 
         if args.bundle_build_version:
+            # Set BOTH CFBundleShortVersionString and CFBundleVersion to the 4-part
+            # version (e.g. 21.51.1.10301). SideStore's InstalledApp.hasUpdate falls
+            # back from SemVer to exact mismatch comparison on 4-part versions, so
+            # every YouMorphe release lights up the native Update button automatically.
+            # YouMorphe's YTVersionUtils hook strips the 4th segment inside YouTube.
+            info["CFBundleShortVersionString"] = args.bundle_build_version
             info["CFBundleVersion"] = args.bundle_build_version
             needs_repack = True
 
@@ -511,10 +517,12 @@ def cmd_update_source(args: argparse.Namespace) -> int:
     if source.get("apps"):
         existing_versions = source["apps"][0].get("versions", [])
 
-    # Match CFBundleVersion inside the built IPA exactly so SideStore validates AND offers Updates.
+    # Match CFBundleShortVersionString & CFBundleVersion inside the built IPA exactly
+    # so SideStore validates cleanly AND triggers its native Update button every release.
+    actual_short_version = str(manifest.get("appVersion") or args.upstream_version).strip()
     actual_build_version = str(manifest.get("appBuild") or "").strip()
     new_entry = {
-        "version": args.upstream_version,
+        "version": actual_short_version,
         "date": args.release_date,
         "localizedDescription": localized_desc,
         "downloadURL": args.download_url,
@@ -542,7 +550,7 @@ def cmd_update_source(args: argparse.Namespace) -> int:
         "developerName": "alibusut + YouMorphe",
         "subtitle": "YouPro with Morphe-style settings",
         "category": "photo-video",
-        "version": args.upstream_version,
+        "version": actual_short_version,
         "versionDate": args.release_date,
         "versionDescription": f"YouTube {args.upstream_version} / YouMorphe {args.morphe_version}",
         "downloadURL": args.download_url,

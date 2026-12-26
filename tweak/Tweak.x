@@ -46,6 +46,10 @@ static const int kYTIconTune = 530; // YT_TUNE from YouTubeHeader/YTIcon.h
            headerHidden:(BOOL)headerHidden;
 @end
 
+@interface YTVersionUtils : NSObject
++ (NSString *)appVersion;
+@end
+
 @interface YTAppDelegate : NSObject
 @end
 
@@ -229,6 +233,22 @@ static void ym_recordDefaultsAndApplyOverrides(id globalConfig, id coldConfig, i
         }
     });
 }
+
+%hook YTVersionUtils
+
++ (NSString *)appVersion {
+    NSString *ver = %orig;
+    if (!ver) return ver;
+    // Strip our 4th SideStore update-tracking segment (e.g. "21.51.1.10301" -> "21.51.1")
+    // so YouTube internals and API calls always see the exact official app version.
+    NSArray<NSString *> *parts = [ver componentsSeparatedByString:@"."];
+    if (parts.count == 4 && parts[3].length >= 5) {
+        return [[parts subarrayWithRange:NSMakeRange(0, 3)] componentsJoinedByString:@"."];
+    }
+    return ver;
+}
+
+%end
 
 %hook YTAppDelegate
 
