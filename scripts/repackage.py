@@ -488,7 +488,6 @@ def cmd_update_source(args: argparse.Namespace) -> int:
 
     new_entry = {
         "version": args.upstream_version,
-        "buildVersion": args.morphe_version,
         "date": args.release_date,
         "localizedDescription": localized_desc,
         "downloadURL": args.download_url,
@@ -496,13 +495,13 @@ def cmd_update_source(args: argparse.Namespace) -> int:
         "minOSVersion": picked.get("minOSVersion", args.min_os),
     }
 
-    # Replace same (version, buildVersion) if rebuilding, otherwise prepend and cap history.
+    # Replace same (version, downloadURL) if rebuilding, otherwise prepend and cap history.
     deduped = [
         v
         for v in existing_versions
         if not (
             v.get("version") == new_entry["version"]
-            and v.get("buildVersion") == new_entry["buildVersion"]
+            and v.get("downloadURL") == new_entry["downloadURL"]
         )
     ]
     versions_list = [new_entry, *deduped][:MAX_HISTORY_VERSIONS]
