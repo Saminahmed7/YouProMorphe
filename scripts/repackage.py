@@ -254,13 +254,13 @@ def strip_dylib_load_commands(app_dir: Path, strip_names: set[str]) -> list[dict
         modified = False
         for binary in slices:
             cmds_to_remove = []
-            for cmd in getattr(binary, "commands", []):
+            for idx, cmd in enumerate(getattr(binary, "commands", [])):
                 if isinstance(cmd, lief.MachO.DylibCommand):
                     lib_name = getattr(cmd, "name", "")
                     if Path(lib_name).name.lower() in lower_targets:
-                        cmds_to_remove.append((cmd, lib_name))
-            for cmd, lib_name in cmds_to_remove:
-                binary.remove_command(cmd)
+                        cmds_to_remove.append((idx, lib_name))
+            for idx, lib_name in reversed(cmds_to_remove):
+                binary.remove_command(idx)
                 removed_cmds.append(
                     {"binary": str(bin_path.relative_to(app_dir)), "library": lib_name}
                 )
