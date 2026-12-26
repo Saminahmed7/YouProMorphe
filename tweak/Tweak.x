@@ -239,8 +239,32 @@ static void ym_overrideIdNil(Class cls, const char *selName, const char *expecte
     MSHookMessageEx(cls, sel, fn, NULL);
 }
 
-static IMP ym_origSingleVideoTimeChanged = NULL;
-static IMP ym_origMutatedVideoTimeChanged = NULL;
+__weak static YTPlayerViewController *ym_activePlayerVC = nil;
+
+static IMP ym_origSingleVideoTimeChangedObj = NULL;
+static IMP ym_origMutatedVideoTimeChangedObj = NULL;
+static IMP ym_origSingleVideoTimeChangedDbl = NULL;
+static IMP ym_origMutatedVideoTimeChangedDbl = NULL;
+static IMP ym_origBarSetMediaTime = NULL;
+static IMP ym_origCtrlSetMediaTime = NULL;
+
+static double ym_sb_extractTimeFromObject(id timeObj) {
+    if (!timeObj) return 0.0;
+    SEL sel = NSSelectorFromString(@"time");
+    if ([timeObj respondsToSelector:sel]) {
+        Method m = class_getInstanceMethod([timeObj class], sel);
+        if (m) {
+            const char *enc = method_getTypeEncoding(m);
+            if (enc && enc[0] == 'd') {
+                return ((double (*)(id, SEL))method_getImplementation(m))(timeObj, sel);
+            }
+            if (enc && enc[0] == 'f') {
+                return (double)((float (*)(id, SEL))method_getImplementation(m))(timeObj, sel);
+            }
+        }
+    }
+    return 0.0;
+}
 
 static double ym_sb_extractPlayerDuration(id player) {
     if (!player) return 0.0;
@@ -304,9 +328,33 @@ static NSString *ym_sb_extractVideoID(id obj) {
     return nil;
 }
 
-static void ym_hookedSingleVideoTimeChanged(id self, SEL _cmd, id video, double time) {
-    if (ym_origSingleVideoTimeChanged) {
-        ((void (*)(id, SEL, id, double))ym_origSingleVideoTimeChanged)(self, _cmd, video, time);
+static void ym_hookedSingleVideoTimeChangedObj(id self, SEL _cmd, id video, id timeObj) {
+    if (ym_origSingleVideoTimeChangedObj) {
+        ((void (*)(id, SEL, id, id))ym_origSingleVideoTimeChangedObj)(self, _cmd, video, timeObj);
+    }
+    if ([self isKindOfClass:[UIViewController class]]) {
+        double fallback = ym_sb_extractTimeFromObject(timeObj);
+        double t = ym_sb_extractCurrentTime(self, fallback);
+        double d = ym_sb_extractPlayerDuration(self);
+        [[YouMorpheSponsorBlock shared] player:(UIViewController *)self didUpdateTime:t duration:d];
+    }
+}
+
+static void ym_hookedMutatedVideoTimeChangedObj(id self, SEL _cmd, id video, id timeObj) {
+    if (ym_origMutatedVideoTimeChangedObj) {
+        ((void (*)(id, SEL, id, id))ym_origMutatedVideoTimeChangedObj)(self, _cmd, video, timeObj);
+    }
+    if ([self isKindOfClass:[UIViewController class]]) {
+        double fallback = ym_sb_extractTimeFromObject(timeObj);
+        double t = ym_sb_extractCurrentTime(self, fallback);
+        double d = ym_sb_extractPlayerDuration(self);
+        [[YouMorpheSponsorBlock shared] player:(UIViewController *)self didUpdateTime:t duration:d];
+    }
+}
+
+static void ym_hookedSingleVideoTimeChangedDbl(id self, SEL _cmd, id video, double time) {
+    if (ym_origSingleVideoTimeChangedDbl) {
+        ((void (*)(id, SEL, id, double))ym_origSingleVideoTimeChangedDbl)(self, _cmd, video, time);
     }
     if ([self isKindOfClass:[UIViewController class]]) {
         double t = ym_sb_extractCurrentTime(self, time);
@@ -315,38 +363,100 @@ static void ym_hookedSingleVideoTimeChanged(id self, SEL _cmd, id video, double 
     }
 }
 
-static void ym_hookedMutatedVideoTimeChanged(id self, SEL _cmd, id video, double time) {
-    if (ym_origMutatedVideoTimeChanged) {
-        ((void (*)(id, SEL, id, double))ym_origMutatedVideoTimeChanged)(self, _cmd, video, time);
+static void ym_hookedMutatedVideoTimeChangedDbl(id self, SEL _cmd, id video, double time) {
+    if (ym_origMutatedVideoTimeChangedDbl) {
+        ((void (*)(id, SEL, id, double))ym_origMutatedVideoTimeChangedDbl)(self, _cmd, video, time);
     }
     if ([self isKindOfClass:[UIViewController class]]) {
         double t = ym_sb_extractCurrentTime(self, time);
         double d = ym_sb_extractPlayerDuration(self);
         [[YouMorpheSponsorBlock shared] player:(UIViewController *)self didUpdateTime:t duration:d];
+    }
+}
+
+static void ym_hookedBarSetMediaTime(UIView *self, SEL _cmd, double time) {
+    if (ym_origBarSetMediaTime) {
+        ((void (*)(id, SEL, double))ym_origBarSetMediaTime)(self, _cmd, time);
+    }
+    [[YouMorpheSponsorBlock shared] registerAndLayoutBar:self fullHeight:NO];
+    if (ym_activePlayerVC) {
+        double d = ym_sb_extractPlayerDuration(ym_activePlayerVC);
+        double t = ym_sb_extractCurrentTime(ym_activePlayerVC, time);
+        [[YouMorpheSponsorBlock shared] player:ym_activePlayerVC didUpdateTime:t duration:d];
+    }
+}
+
+static void ym_hookedCtrlSetMediaTime(id self, SEL _cmd, double time) {
+    if (ym_origCtrlSetMediaTime) {
+        ((void (*)(id, SEL, double))ym_origCtrlSetMediaTime)(self, _cmd, time);
+    }
+    if (ym_activePlayerVC) {
+        double d = ym_sb_extractPlayerDuration(ym_activePlayerVC);
+        double t = ym_sb_extractCurrentTime(ym_activePlayerVC, time);
+        [[YouMorpheSponsorBlock shared] player:ym_activePlayerVC didUpdateTime:t duration:d];
     }
 }
 
 static void ym_installSponsorBlockTimeHooks(void) {
+    NSMutableArray<NSString *> *status = [NSMutableArray array];
     Class playerCls = objc_getClass("YTPlayerViewController");
-    if (!playerCls) return;
+    if (playerCls) {
+        SEL s1 = sel_registerName("singleVideo:currentVideoTimeDidChange:");
+        Method m1 = class_getInstanceMethod(playerCls, s1);
+        if (m1) {
+            const char *enc = method_getTypeEncoding(m1) ?: "";
+            if (strcmp(enc, "v32@0:8@16@24") == 0) {
+                MSHookMessageEx(playerCls, s1, (IMP)ym_hookedSingleVideoTimeChangedObj, &ym_origSingleVideoTimeChangedObj);
+                [status addObject:@"sv:obj"];
+            } else if (strcmp(enc, "v32@0:8@16d24") == 0) {
+                MSHookMessageEx(playerCls, s1, (IMP)ym_hookedSingleVideoTimeChangedDbl, &ym_origSingleVideoTimeChangedDbl);
+                [status addObject:@"sv:dbl"];
+            } else {
+                [status addObject:[NSString stringWithFormat:@"sv:skip(%s)", enc]];
+            }
+        }
 
-    SEL s1 = sel_registerName("singleVideo:currentVideoTimeDidChange:");
-    Method m1 = class_getInstanceMethod(playerCls, s1);
-    if (m1) {
-        const char *enc = method_getTypeEncoding(m1);
-        if (enc && strcmp(enc, "v32@0:8@16d24") == 0) {
-            MSHookMessageEx(playerCls, s1, (IMP)ym_hookedSingleVideoTimeChanged, &ym_origSingleVideoTimeChanged);
+        SEL s2 = sel_registerName("potentiallyMutatedSingleVideo:currentVideoTimeDidChange:");
+        Method m2 = class_getInstanceMethod(playerCls, s2);
+        if (m2) {
+            const char *enc = method_getTypeEncoding(m2) ?: "";
+            if (strcmp(enc, "v32@0:8@16@24") == 0) {
+                MSHookMessageEx(playerCls, s2, (IMP)ym_hookedMutatedVideoTimeChangedObj, &ym_origMutatedVideoTimeChangedObj);
+                [status addObject:@"pm:obj"];
+            } else if (strcmp(enc, "v32@0:8@16d24") == 0) {
+                MSHookMessageEx(playerCls, s2, (IMP)ym_hookedMutatedVideoTimeChangedDbl, &ym_origMutatedVideoTimeChangedDbl);
+                [status addObject:@"pm:dbl"];
+            } else {
+                [status addObject:[NSString stringWithFormat:@"pm:skip(%s)", enc]];
+            }
         }
     }
 
-    SEL s2 = sel_registerName("potentiallyMutatedSingleVideo:currentVideoTimeDidChange:");
-    Method m2 = class_getInstanceMethod(playerCls, s2);
-    if (m2) {
-        const char *enc = method_getTypeEncoding(m2);
-        if (enc && strcmp(enc, "v32@0:8@16d24") == 0) {
-            MSHookMessageEx(playerCls, s2, (IMP)ym_hookedMutatedVideoTimeChanged, &ym_origMutatedVideoTimeChanged);
+    // Verified in YouTube 21.51.1 Mach-O: [v24@0:8d16]
+    SEL mtSel = sel_registerName("setMediaTime:");
+    Class barCls = objc_getClass("YTInlinePlayerBarContainerView");
+    if (barCls) {
+        Method bm = class_getInstanceMethod(barCls, mtSel);
+        if (bm) {
+            const char *enc = method_getTypeEncoding(bm) ?: "";
+            if (strcmp(enc, "v24@0:8d16") == 0) {
+                MSHookMessageEx(barCls, mtSel, (IMP)ym_hookedBarSetMediaTime, &ym_origBarSetMediaTime);
+                [status addObject:@"bar:d"];
+            }
         }
     }
+    Class ctrlCls = objc_getClass("YTModularPlayerBarController");
+    if (ctrlCls) {
+        Method cm = class_getInstanceMethod(ctrlCls, mtSel);
+        if (cm) {
+            const char *enc = method_getTypeEncoding(cm) ?: "";
+            if (strcmp(enc, "v24@0:8d16") == 0) {
+                MSHookMessageEx(ctrlCls, mtSel, (IMP)ym_hookedCtrlSetMediaTime, &ym_origCtrlSetMediaTime);
+                [status addObject:@"ctrl:d"];
+            }
+        }
+    }
+    [[YouMorpheSponsorBlock shared] setHookStatus:[status componentsJoinedByString:@","]];
 }
 
 // Installed inside didFinishLaunchingWithOptions (AFTER all dylib ctors, including YouPro.dylib!)
@@ -510,7 +620,6 @@ static UIDeviceOrientation ym_lastOrientation = UIDeviceOrientationUnknown;
 static int ym_lastPlayerViewLayout = -1;
 static BOOL ym_didAutoExitForCurrentVideo = NO;
 static CFTimeInterval ym_lastTouchLogTime = 0;
-__weak static YTPlayerViewController *ym_activePlayerVC = nil;
 __weak static YTWatchController *ym_activeWatchController = nil;
 
 #pragma mark - Active Player Per-Video Quality Bridges

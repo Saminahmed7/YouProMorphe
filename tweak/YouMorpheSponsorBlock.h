@@ -47,6 +47,7 @@ typedef NS_ENUM(NSInteger, YMSponsorAction) {
 - (void)refreshAllBars;
 
 // Diagnostics summary
+- (void)setHookStatus:(NSString *)status;
 - (NSString *)diagnosticsLine;
 
 @end

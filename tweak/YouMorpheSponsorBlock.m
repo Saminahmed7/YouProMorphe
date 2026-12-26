@@ -92,19 +92,92 @@ static BOOL ym_sb_isWatchPlayer(UIViewController *player) {
     UIViewController *parent = player.parentViewController;
     while (parent) {
         NSString *clsName = NSStringFromClass([parent class]);
-        if ([clsName containsString:@"ShortsPlayer"] || [clsName containsString:@"Reel"]) {
+        if ([clsName containsString:@"ShortsPlayer"] ||
+            [clsName containsString:@"Reel"] ||
+            [clsName containsString:@"InlineMuted"]) {
             return NO;
-        }
-        if ([clsName hasPrefix:@"YTWatch"]) {
-            return YES;
         }
         parent = parent.parentViewController;
     }
-    UIView *sv = player.isViewLoaded ? player.view.superview : nil;
-    if (sv && [NSStringFromClass([sv class]) containsString:@"Watch"]) {
-        return YES;
+    if (player.isViewLoaded) {
+        UIView *sv = player.view.superview;
+        for (int i = 0; sv && i < 4; i++) {
+            NSString *sn = NSStringFromClass([sv class]);
+            if ([sn containsString:@"InlineMuted"] || [sn containsString:@"ShortsPlayer"] || [sn containsString:@"Reel"]) {
+                return NO;
+            }
+            sv = sv.superview;
+        }
     }
-    return NO;
+    return YES;
+}
+
+static UIViewController *ym_sb_findPlayerVCFromView(UIView *view) {
+    Class playerCls = NSClassFromString(@"YTPlayerViewController");
+    if (!playerCls) return nil;
+    UIResponder *r = view;
+    int steps = 0;
+    while (r && steps < 40) {
+        if ([r isKindOfClass:playerCls]) {
+            return (UIViewController *)r;
+        }
+        r = r.nextResponder;
+        steps++;
+    }
+    return nil;
+}
+
+static UIView *ym_sb_findModularBarView(UIView *bar) {
+    if (!bar) return nil;
+    // Direct 21.51.1 getters verified from YouTube Mach-O binary
+    id ctrl = ym_sb_objMsg(bar, @"modularPlayerBarController");
+    if (ctrl) {
+        id pv = ym_sb_objMsg(ctrl, @"playerBarView");
+        if ([pv isKindOfClass:[UIView class]]) return (UIView *)pv;
+    }
+    id direct = ym_sb_objMsg(bar, @"modularPlayerBar");
+    if ([direct isKindOfClass:[UIView class]]) return (UIView *)direct;
+    if ([direct isKindOfClass:NSClassFromString(@"YTModularPlayerBarController")]) {
+        id pv = ym_sb_objMsg(direct, @"playerBarView");
+        if ([pv isKindOfClass:[UIView class]]) return (UIView *)pv;
+    }
+    // BFS fallback (handles deeper wrapping in 21.51+)
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:bar];
+    NSUInteger visited = 0;
+    while (queue.count > 0 && visited < 40) {
+        UIView *v = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        visited++;
+        NSString *cn = NSStringFromClass([v class]);
+        if ([cn isEqualToString:@"YTModularPlayerBarView"] ||
+            [cn isEqualToString:@"YTSegmentableInlinePlayerBarView"] ||
+            [cn isEqualToString:@"YTInlinePlayerBarView"]) {
+            return v;
+        }
+        [queue addObjectsFromArray:v.subviews];
+    }
+    return bar;
+}
+
+static double ym_sb_totalTimeFromBarOrPlayer(UIView *bar, UIView *target, UIViewController *player) {
+    if (player) {
+        double d = ym_sb_doubleMsg(player, @[@"currentVideoTotalMediaTime", @"currentVideoDuration", @"totalMediaTime"]);
+        if (isfinite(d) && d > 0.5) return d;
+    }
+    double bd = ym_sb_doubleMsg(target, @[@"totalTime", @"duration"]);
+    if (isfinite(bd) && bd > 0.5) return bd;
+    bd = ym_sb_doubleMsg(bar, @[@"totalTime", @"duration"]);
+    if (isfinite(bd) && bd > 0.5) return bd;
+    @try {
+        id model = [target valueForKey:@"_model"];
+        id state = model ? [model valueForKey:@"playingState"] : nil;
+        id totalObj = state ? [state valueForKey:@"totalTimeSec"] : nil;
+        if ([totalObj respondsToSelector:@selector(doubleValue)]) {
+            double d = [totalObj doubleValue];
+            if (isfinite(d) && d > 0.5) return d;
+        }
+    } @catch (NSException *ex) {}
+    return 0.0;
 }
 
 static NSString *ym_sb_sha256Prefix(NSString *videoID) {
@@ -245,6 +318,8 @@ static NSString *ym_sb_sha256Prefix(NSString *videoID) {
 @property (nonatomic, strong, nullable) YMSponsorBannerView *bannerView;
 @property (nonatomic, assign) NSUInteger bannerToken;
 @property (nonatomic, copy, nullable) NSString *lastFetchStatus;
+@property (nonatomic, copy, nullable) NSString *hookStatus;
+@property (nonatomic, assign) NSUInteger timeTickCount;
 @end
 
 @implementation YouMorpheSponsorBlock
@@ -276,6 +351,8 @@ static NSString *ym_sb_sha256Prefix(NSString *videoID) {
         _dismissedManualKeys = [NSMutableSet set];
         _lastLayout = -1;
         _lastFetchStatus = @"idle";
+        _hookStatus = @"pending";
+        _timeTickCount = 0;
     }
     return self;
 }
@@ -322,6 +399,12 @@ static NSString *ym_sb_sha256Prefix(NSString *videoID) {
                                           shortLabel:@"Preview"
                                              summary:@"Recaps of earlier episodes or quick previews of upcoming clips."
                                             hexColor:@"#008FD6"
+                                       defaultAction:YMSponsorActionSeekbarOnly],
+            [[YMSponsorCategoryDef alloc] initWithID:@"hook"
+                                               title:@"Hook / Greetings"
+                                          shortLabel:@"Hook"
+                                             summary:@"Short opening hooks or greetings before the main topic begins."
+                                            hexColor:@"#395699"
                                        defaultAction:YMSponsorActionSeekbarOnly],
             [[YMSponsorCategoryDef alloc] initWithID:@"music_offtopic"
                                                title:@"Music: Non-Music Section"
@@ -616,10 +699,17 @@ static NSString *ym_sb_sha256Prefix(NSString *videoID) {
 
     self.activePlayer = player;
     self.lastPlaybackTime = time;
+    self.timeTickCount++;
 
     if (isfinite(duration) && duration > 1.0 && fabs(duration - self.activeDuration) > 0.5) {
         self.activeDuration = duration;
         [self refreshAllBars];
+    } else if (self.activeDuration <= 0.5) {
+        double fallbackDur = ym_sb_doubleMsg(player, @[@"currentVideoTotalMediaTime", @"currentVideoDuration", @"totalMediaTime"]);
+        if (isfinite(fallbackDur) && fallbackDur > 1.0) {
+            self.activeDuration = fallbackDur;
+            [self refreshAllBars];
+        }
     }
 
     if (self.activeSegments.count == 0) return;
@@ -860,6 +950,21 @@ static BOOL ym_sb_detectTrackGeometry(UIView *target, CGFloat *outThickness, CGF
     CGFloat width = CGRectGetWidth(target.bounds);
     if (width <= 20.0) return NO;
 
+    // 1) Prefer YouTube 21.51.1's exact bar track decoration views (same as iSponsorBlock #136)
+    Class rectCls = NSClassFromString(@"YTPlayerBarRectangleDecorationView");
+    Class progCls = NSClassFromString(@"YTPlayerBarProgressDecorationView");
+    for (UIView *sub in target.subviews) {
+        if ((rectCls && [sub isKindOfClass:rectCls]) || (progCls && [sub isKindOfClass:progCls])) {
+            CGRect f = sub.frame;
+            if (CGRectGetWidth(f) >= width * 0.25 && CGRectGetHeight(f) >= 1.0 && CGRectGetHeight(f) <= 12.0) {
+                *outThickness = MAX(3.0, MIN(CGRectGetHeight(f), 6.0));
+                *outOffsetY = CGRectGetMinY(f) + (CGRectGetHeight(f) - *outThickness) * 0.5;
+                return YES;
+            }
+        }
+    }
+
+    // 2) Fallback BFS for wide thin bar view inside target
     CGFloat bestWidth = 0.0;
     CGFloat bestHeight = 0.0;
     CGFloat bestY = 0.0;
@@ -899,7 +1004,7 @@ static BOOL ym_sb_detectTrackGeometry(UIView *target, CGFloat *outThickness, CGF
     }
 
     if (!found) return NO;
-    *outThickness = MAX(2.0, MIN(bestHeight, 6.0));
+    *outThickness = MAX(3.0, MIN(bestHeight, 6.0));
     *outOffsetY = bestY + (bestHeight - *outThickness) * 0.5;
     return YES;
 }
@@ -908,15 +1013,7 @@ static BOOL ym_sb_detectTrackGeometry(UIView *target, CGFloat *outThickness, CGF
     if (!bar) return;
     [self.trackedBars addObject:bar];
 
-    UIView *target = bar;
-    if (!fullHeight) {
-        for (UIView *sub in bar.subviews) {
-            if ([NSStringFromClass([sub class]) isEqualToString:@"YTModularPlayerBarView"]) {
-                target = sub;
-                break;
-            }
-        }
-    }
+    UIView *target = fullHeight ? bar : ym_sb_findModularBarView(bar);
 
     CALayer *container = objc_getAssociatedObject(bar, kYMSBMarkerContainerKey);
     if (!container) {
@@ -934,7 +1031,26 @@ static BOOL ym_sb_detectTrackGeometry(UIView *target, CGFloat *outThickness, CGF
 
     YouMorphePrefs *prefs = [YouMorphePrefs shared];
     BOOL enabled = [prefs boolForKey:kYMSBEnabled];
+
+    // If we have a bar but haven't discovered the active player/video yet, resolve from responder chain
+    if (!self.activePlayer && !fullHeight) {
+        UIViewController *owner = ym_sb_findPlayerVCFromView(bar);
+        if (owner && ym_sb_isWatchPlayer(owner)) {
+            self.activePlayer = owner;
+            id vidObj = ym_sb_objMsg(owner, @"currentVideoID") ?: ym_sb_objMsg(owner, @"contentVideoID");
+            if ([vidObj isKindOfClass:[NSString class]] && [vidObj length] > 0 && !self.activeVideoID) {
+                [self player:owner didActivateVideoID:(NSString *)vidObj];
+            }
+        }
+    }
+
     double duration = self.activeDuration;
+    if (duration <= 0.5) {
+        duration = ym_sb_totalTimeFromBarOrPlayer(bar, target, self.activePlayer);
+        if (duration > 0.5) {
+            self.activeDuration = duration;
+        }
+    }
     CGFloat width = CGRectGetWidth(target.bounds);
     CGFloat height = CGRectGetHeight(target.bounds);
 
@@ -1040,13 +1156,20 @@ static BOOL ym_sb_detectTrackGeometry(UIView *target, CGFloat *outThickness, CGF
     }
 }
 
+- (void)setHookStatus:(NSString *)status {
+    _hookStatus = [status copy];
+}
+
 - (NSString *)diagnosticsLine {
-    return [NSString stringWithFormat:@"SB: vid=%@ dur=%.0fs segs=%lu bars=%lu (%@)",
+    return [NSString stringWithFormat:@"SB: vid=%@ t=%.1f/%.0fs ticks=%lu segs=%lu bars=%lu (%@) hooks=[%@]",
             self.activeVideoID ?: @"none",
+            self.lastPlaybackTime,
             self.activeDuration,
+            (unsigned long)self.timeTickCount,
             (unsigned long)self.activeSegments.count,
             (unsigned long)self.trackedBars.count,
-            self.lastFetchStatus ?: @"idle"];
+            self.lastFetchStatus ?: @"idle",
+            self.hookStatus ?: @"none"];
 }
 
 @end
