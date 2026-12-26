@@ -459,6 +459,144 @@ static void ym_installSponsorBlockTimeHooks(void) {
     [[YouMorpheSponsorBlock shared] setHookStatus:[status componentsJoinedByString:@","]];
 }
 
+static IMP ym_origFloatingAllocWithZone = NULL;
+static IMP ym_origClassicMethodSig = NULL;
+static IMP ym_origClassicForwardInv = NULL;
+static IMP ym_origComboUpdateInset = NULL;
+static NSUInteger ym_classicSwapCount = 0;
+static NSUInteger ym_frostedOverrideCount = 0;
+static BOOL ym_classicSwapHooked = NO;
+static NSString *ym_lastHeaderDiag = @"none";
+static NSMutableSet<NSString *> *ym_ignoredFloatingSels = nil;
+
+static id ym_hookedFloatingAllocWithZone(id cls, SEL _cmd, struct _NSZone *zone) {
+    Class floatingCls = objc_getClass("YTFloatingPivotBarView");
+    Class classicCls = objc_getClass("YTPivotBarView");
+    if (classicCls && floatingCls && cls == floatingCls && ym_origFloatingAllocWithZone) {
+        ym_classicSwapCount++;
+        return ((id (*)(id, SEL, struct _NSZone *))ym_origFloatingAllocWithZone)(classicCls, _cmd, zone);
+    }
+    return ym_origFloatingAllocWithZone
+        ? ((id (*)(id, SEL, struct _NSZone *))ym_origFloatingAllocWithZone)(cls, _cmd, zone)
+        : nil;
+}
+
+static NSMethodSignature *ym_hookedClassicMethodSig(id self, SEL _cmd, SEL selector) {
+    Class floatingCls = objc_getClass("YTFloatingPivotBarView");
+    if (floatingCls && selector && [floatingCls instancesRespondToSelector:selector]) {
+        return [floatingCls instanceMethodSignatureForSelector:selector];
+    }
+    return ym_origClassicMethodSig
+        ? ((NSMethodSignature *(*)(id, SEL, SEL))ym_origClassicMethodSig)(self, _cmd, selector)
+        : nil;
+}
+
+static void ym_hookedClassicForwardInv(id self, SEL _cmd, NSInvocation *invocation) {
+    Class floatingCls = objc_getClass("YTFloatingPivotBarView");
+    if (floatingCls && invocation && [floatingCls instancesRespondToSelector:invocation.selector]) {
+        if (!ym_ignoredFloatingSels) ym_ignoredFloatingSels = [NSMutableSet set];
+        NSString *name = NSStringFromSelector(invocation.selector);
+        if (name && ![ym_ignoredFloatingSels containsObject:name]) {
+            [ym_ignoredFloatingSels addObject:name];
+        }
+        return;
+    }
+    if (ym_origClassicForwardInv) {
+        ((void (*)(id, SEL, NSInvocation *))ym_origClassicForwardInv)(self, _cmd, invocation);
+    }
+}
+
+static void ym_overrideForceBoolArgFalse(Class cls, const char *selName, IMP *origOut, IMP replacement) {
+    if (!cls || !selName) return;
+    SEL sel = sel_registerName(selName);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    const char *enc = method_getTypeEncoding(m);
+    if (!enc || strcmp(enc, "v20@0:8B16") != 0) return;
+    MSHookMessageEx(cls, sel, replacement, origOut);
+    ym_frostedOverrideCount++;
+}
+
+static void ym_overrideForceLongArgZero(Class cls, const char *selName, IMP *origOut, IMP replacement) {
+    if (!cls || !selName) return;
+    SEL sel = sel_registerName(selName);
+    Method m = class_getInstanceMethod(cls, sel);
+    if (!m) return;
+    const char *enc = method_getTypeEncoding(m);
+    if (!enc || strcmp(enc, "v24@0:8q16") != 0) return;
+    MSHookMessageEx(cls, sel, replacement, origOut);
+    ym_frostedOverrideCount++;
+}
+
+static IMP ym_origPivotSetEnableFloating = NULL;
+static IMP ym_origPivotSetFloatingStyle = NULL;
+static IMP ym_origFloatSetEnableFloating = NULL;
+static IMP ym_origFloatSetFloatingStyle = NULL;
+static IMP ym_origComboSetOptIn = NULL;
+static IMP ym_origSubSetOptIn = NULL;
+static IMP ym_origTabsSetOptIn = NULL;
+static IMP ym_origHomeTabsSetOptIn = NULL;
+
+static void ym_forcePivotEnableFloatingNO(id self, SEL _cmd, BOOL v) {
+    if (ym_origPivotSetEnableFloating) ((void (*)(id, SEL, BOOL))ym_origPivotSetEnableFloating)(self, _cmd, NO);
+}
+static void ym_forcePivotFloatingStyleZero(id self, SEL _cmd, long long v) {
+    if (ym_origPivotSetFloatingStyle) ((void (*)(id, SEL, long long))ym_origPivotSetFloatingStyle)(self, _cmd, 0);
+}
+static void ym_forceFloatEnableFloatingNO(id self, SEL _cmd, BOOL v) {
+    if (ym_origFloatSetEnableFloating) ((void (*)(id, SEL, BOOL))ym_origFloatSetEnableFloating)(self, _cmd, NO);
+}
+static void ym_forceFloatFloatingStyleZero(id self, SEL _cmd, long long v) {
+    if (ym_origFloatSetFloatingStyle) ((void (*)(id, SEL, long long))ym_origFloatSetFloatingStyle)(self, _cmd, 0);
+}
+static void ym_forceComboOptInNO(id self, SEL _cmd, BOOL v) {
+    if (ym_origComboSetOptIn) ((void (*)(id, SEL, BOOL))ym_origComboSetOptIn)(self, _cmd, NO);
+}
+static void ym_forceSubOptInNO(id self, SEL _cmd, BOOL v) {
+    if (ym_origSubSetOptIn) ((void (*)(id, SEL, BOOL))ym_origSubSetOptIn)(self, _cmd, NO);
+}
+static void ym_forceTabsOptInNO(id self, SEL _cmd, BOOL v) {
+    if (ym_origTabsSetOptIn) ((void (*)(id, SEL, BOOL))ym_origTabsSetOptIn)(self, _cmd, NO);
+}
+static void ym_forceHomeTabsOptInNO(id self, SEL _cmd, BOOL v) {
+    if (ym_origHomeTabsSetOptIn) ((void (*)(id, SEL, BOOL))ym_origHomeTabsSetOptIn)(self, _cmd, NO);
+}
+
+static void ym_hookedComboUpdateInset(UIView *self, SEL _cmd) {
+    if (ym_origComboUpdateInset) ((void (*)(id, SEL))ym_origComboUpdateInset)(self, _cmd);
+    double totalH = 0.0, topInset = 0.0;
+    UIView *sub = nil;
+    @try {
+        SEL thSel = sel_registerName("totalHeaderViewsHeight");
+        Method thM = class_getInstanceMethod([self class], thSel);
+        if (thM && method_getTypeEncoding(thM)[0] == 'd') {
+            totalH = ((double (*)(id, SEL))method_getImplementation(thM))(self, thSel);
+        }
+        SEL tiSel = sel_registerName("targetCollectionViewTopInset");
+        Method tiM = class_getInstanceMethod([self class], tiSel);
+        if (tiM && method_getTypeEncoding(tiM)[0] == 'd') {
+            topInset = ((double (*)(id, SEL))method_getImplementation(tiM))(self, tiSel);
+        }
+        SEL svSel = sel_registerName("subheaderView");
+        Method svM = class_getInstanceMethod([self class], svSel);
+        if (svM && method_getTypeEncoding(svM)[0] == '@') {
+            sub = ((id (*)(id, SEL))method_getImplementation(svM))(self, svSel);
+        }
+    } @catch (NSException *ex) {}
+    NSString *subInfo = [sub isKindOfClass:[UIView class]]
+        ? [NSString stringWithFormat:@"%@(y=%.0f,h=%.0f)", NSStringFromClass([sub class]), sub.frame.origin.y, sub.frame.size.height]
+        : @"nil";
+    ym_lastHeaderDiag = [NSString stringWithFormat:@"tot=%.0f inset=%.0f sub=%@", totalH, topInset, subInfo];
+}
+
+NSString *ym_getUIOverrideDiag(void) {
+    return [NSString stringWithFormat:@"UI: classicSwap=%lu(hook=%d) frostedKills=%lu hdr=[%@]",
+            (unsigned long)ym_classicSwapCount,
+            ym_classicSwapHooked ? 1 : 0,
+            (unsigned long)ym_frostedOverrideCount,
+            ym_lastHeaderDiag ?: @"none"];
+}
+
 // Installed inside didFinishLaunchingWithOptions (AFTER all dylib ctors, including YouPro.dylib!)
 // so YouMorphe ALWAYS wins over YouPro's Liquid Glass & frosted pivot bar overrides.
 static void ym_installLateOverrides(void) {
@@ -474,6 +612,10 @@ static void ym_installLateOverrides(void) {
             Class glassCls = objc_getClass("M3CLiquidGlass");
             ym_overrideBoolMethod(glassCls, "isLiquidGlassAvailable", NO, YES);
             ym_overrideBoolMethod(glassCls, "computeIsLiquidGlassAvailable", NO, YES);
+            ym_frostedOverrideCount += 2;
+
+            Class floatExpCls = objc_getClass("YTFloatingBarExperiment");
+            ym_overrideBoolMethod(floatExpCls, "enableFloatingBottomBar", NO, YES);
 
             ym_overrideBoolMethod(coldImplCls, "ios27EnableLiquidGlass", NO, NO);
             ym_overrideBoolMethod(coldImplCls, "enableModernIaFrostedPivotBar", NO, NO);
@@ -483,6 +625,7 @@ static void ym_installLateOverrides(void) {
             ym_overrideBoolMethod(coldImplCls, "scheduleModernIaFrostedPivotBarInitializationAfterStartup", NO, NO);
             ym_overrideBoolMethod(coldImplCls, "iosEnablePositionedFloatyBars", NO, NO);
             ym_overrideBoolMethod(coldImplCls, "iosEnableFloatingBottomBar", NO, NO);
+            ym_overrideLongZero(coldImplCls, "iosFloatingBarStyle");
 
             ym_overrideBoolMethod(coldCls, "mainAppCoreClientIos27EnableLiquidGlass", NO, NO);
             ym_overrideBoolMethod(coldCls, "enableLiquidGlassEffect", NO, NO);
@@ -497,12 +640,80 @@ static void ym_installLateOverrides(void) {
             ym_overrideLongZero(coldCls, "mainAppCoreClientIosFloatingBarStyle");
             ym_overrideLongZero(coldCls, "liquidGlassEffectStyle");
 
+            Class pivotCtrlCls = objc_getClass("YTPivotBarViewController");
+            ym_overrideBoolMethod(pivotCtrlCls, "isFrostedPivotBarPermitted", NO, NO);
+
             Class pivotCls = objc_getClass("YTPivotBarView");
             ym_overrideIdNil(pivotCls, "liquidGlassEffect", "@16@0:8", (IMP)ym_returnNil);
             ym_overrideIdNil(pivotCls, "liquidGlassEffectForPageStyle:", "@24@0:8q16", (IMP)ym_returnNilWithLong);
+            ym_overrideBoolMethod(pivotCls, "enableFloatingBar", NO, NO);
+            ym_overrideLongZero(pivotCls, "floatingBarStyle");
+            ym_overrideForceBoolArgFalse(pivotCls, "setEnableFloatingBar:", &ym_origPivotSetEnableFloating, (IMP)ym_forcePivotEnableFloatingNO);
+            ym_overrideForceLongArgZero(pivotCls, "setFloatingBarStyle:", &ym_origPivotSetFloatingStyle, (IMP)ym_forcePivotFloatingStyleZero);
+
             Class floatingPivotCls = objc_getClass("YTFloatingPivotBarView");
             ym_overrideIdNil(floatingPivotCls, "liquidGlassEffect", "@16@0:8", (IMP)ym_returnNil);
             ym_overrideIdNil(floatingPivotCls, "liquidGlassEffectForPageStyle:", "@24@0:8q16", (IMP)ym_returnNilWithLong);
+            ym_overrideBoolMethod(floatingPivotCls, "enableFloatingBar", NO, NO);
+            ym_overrideLongZero(floatingPivotCls, "floatingBarStyle");
+            ym_overrideForceBoolArgFalse(floatingPivotCls, "setEnableFloatingBar:", &ym_origFloatSetEnableFloating, (IMP)ym_forceFloatEnableFloatingNO);
+            ym_overrideForceLongArgZero(floatingPivotCls, "setFloatingBarStyle:", &ym_origFloatSetFloatingStyle, (IMP)ym_forceFloatFloatingStyleZero);
+
+            // Replace YTFloatingPivotBarView with classic flat YTPivotBarView (ytkace 21.51+ pattern)
+            if (floatingPivotCls && pivotCls) {
+                Class metaFloating = object_getClass(floatingPivotCls);
+                Method allocM = class_getInstanceMethod(metaFloating, sel_registerName("allocWithZone:"));
+                Method sigM = class_getInstanceMethod(pivotCls, sel_registerName("methodSignatureForSelector:"));
+                Method fwdM = class_getInstanceMethod(pivotCls, sel_registerName("forwardInvocation:"));
+                if (allocM && sigM && fwdM && method_getTypeEncoding(allocM)[0] == '@') {
+                    MSHookMessageEx(metaFloating, sel_registerName("allocWithZone:"), (IMP)ym_hookedFloatingAllocWithZone, &ym_origFloatingAllocWithZone);
+                    MSHookMessageEx(pivotCls, sel_registerName("methodSignatureForSelector:"), (IMP)ym_hookedClassicMethodSig, &ym_origClassicMethodSig);
+                    MSHookMessageEx(pivotCls, sel_registerName("forwardInvocation:"), (IMP)ym_hookedClassicForwardInv, &ym_origClassicForwardInv);
+                    ym_classicSwapHooked = YES;
+                }
+            }
+
+            // Disable frosted/gradient headers on channel & browse pages (verified in YouTube 21.51.1)
+            Class comboVCCCls = objc_getClass("YTHeaderContentComboViewController");
+            ym_overrideBoolMethod(comboVCCCls, "frostedSubheaderEnabled", NO, NO);
+            ym_overrideBoolMethod(comboVCCCls, "modernIaFrostedTopBarEnabled", NO, NO);
+            ym_overrideBoolMethod(comboVCCCls, "frostedHeaderGhostCardOffsetEnabled", NO, NO);
+            ym_overrideBoolMethod(comboVCCCls, "optInToFrostedTopBar", NO, NO);
+            ym_overrideBoolMethod(comboVCCCls, "optOutOfFrostedPivotBar", YES, NO);
+
+            Class comboCls = objc_getClass("YTHeaderContentComboView");
+            ym_overrideBoolMethod(comboCls, "frostedTopBarEnabled", NO, NO);
+            ym_overrideBoolMethod(comboCls, "frostedTopBarProgressiveBlurEnabled", NO, NO);
+            ym_overrideBoolMethod(comboCls, "gradientFrostingEnabled", NO, NO);
+            ym_overrideBoolMethod(comboCls, "isGradientFrostingActive", NO, NO);
+            ym_overrideBoolMethod(comboCls, "foxTabFrostingEnabled", NO, NO);
+            ym_overrideBoolMethod(comboCls, "optInToFrostedTopBar", NO, NO);
+            ym_overrideForceBoolArgFalse(comboCls, "setOptInToFrostedTopBar:", &ym_origComboSetOptIn, (IMP)ym_forceComboOptInNO);
+            if (comboCls) {
+                Method upM = class_getInstanceMethod(comboCls, sel_registerName("updateCollectionViewContentInset"));
+                if (upM && strcmp(method_getTypeEncoding(upM), "v16@0:8") == 0) {
+                    MSHookMessageEx(comboCls, sel_registerName("updateCollectionViewContentInset"), (IMP)ym_hookedComboUpdateInset, &ym_origComboUpdateInset);
+                }
+            }
+
+            Class subCls = objc_getClass("YTSubheaderContainerView");
+            ym_overrideBoolMethod(subCls, "frostedSubheaderEnabled", NO, NO);
+            ym_overrideBoolMethod(subCls, "frostedSubheaderFlagEnabled", NO, NO);
+            ym_overrideBoolMethod(subCls, "frostedTopBarEnabled", NO, NO);
+            ym_overrideBoolMethod(subCls, "optInToFrostedTopBar", NO, NO);
+            ym_overrideForceBoolArgFalse(subCls, "setOptInToFrostedTopBar:", &ym_origSubSetOptIn, (IMP)ym_forceSubOptInNO);
+
+            Class tabsCls = objc_getClass("YTTabTitlesView");
+            ym_overrideBoolMethod(tabsCls, "frostedSubheaderEnabled", NO, NO);
+            ym_overrideBoolMethod(tabsCls, "frostedSubheaderFlagEnabled", NO, NO);
+            ym_overrideBoolMethod(tabsCls, "optInToFrostedTopBar", NO, NO);
+            ym_overrideForceBoolArgFalse(tabsCls, "setOptInToFrostedTopBar:", &ym_origTabsSetOptIn, (IMP)ym_forceTabsOptInNO);
+
+            Class homeTabsCls = objc_getClass("YTHomeTabTitlesView");
+            ym_overrideBoolMethod(homeTabsCls, "frostedSubheaderEnabled", NO, NO);
+            ym_overrideBoolMethod(homeTabsCls, "frostedSubheaderFlagEnabled", NO, NO);
+            ym_overrideBoolMethod(homeTabsCls, "optInToFrostedTopBar", NO, NO);
+            ym_overrideForceBoolArgFalse(homeTabsCls, "setOptInToFrostedTopBar:", &ym_origHomeTabsSetOptIn, (IMP)ym_forceHomeTabsOptInNO);
         }
 
         // 2) Turn off iPad/landscape auto-fullscreen flag natively (zero flash, zero scrim side effects)

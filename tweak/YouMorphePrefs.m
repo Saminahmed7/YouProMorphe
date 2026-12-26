@@ -561,7 +561,9 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
     [report appendFormat:@"Device: %@ / iOS %@\n", deviceModel, iosVersion];
     [report appendFormat:@"UIDesignRequiresCompatibility (Liquid Glass opt-out): %@\n",
      designCompat ? ([designCompat boolValue] ? @"YES" : @"NO") : @"unset"];
-    [report appendFormat:@"%@\n\n", [[YouMorpheSponsorBlock shared] diagnosticsLine]];
+    [report appendFormat:@"%@\n", [[YouMorpheSponsorBlock shared] diagnosticsLine]];
+    extern NSString *ym_getUIOverrideDiag(void);
+    [report appendFormat:@"%@\n\n", ym_getUIOverrideDiag() ?: @"UI: none"];
 
     [report appendString:@"--- Bundled Dylibs ---\n"];
     NSArray<NSString *> *dylibs = [self loadedDylibNames];
