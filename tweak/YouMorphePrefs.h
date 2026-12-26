@@ -47,6 +47,14 @@ FOUNDATION_EXPORT NSString * const kYMHideRawABSection;
 FOUNDATION_EXPORT NSString * const kYMCuratedFlagsKey;        // NSDictionary<NSString *("Class.method"), NSNumber *(1=ON, 0=OFF)>
 FOUNDATION_EXPORT NSString * const kYMCustomFlagsKey;         // NSDictionary<NSString *("Class.method"), NSNumber *(1=ON, 0=OFF)>
 
+// Setting Keys — SponsorBlock
+FOUNDATION_EXPORT NSString * const kYMSBEnabled;
+FOUNDATION_EXPORT NSString * const kYMSBPrivateLookup;
+FOUNDATION_EXPORT NSString * const kYMSBShowSkipToast;
+FOUNDATION_EXPORT NSString * const kYMSBMinDuration;
+FOUNDATION_EXPORT NSString * const kYMSBToastDuration;
+FOUNDATION_EXPORT NSString * const kYMSBBehaviorsKey;          // NSDictionary<NSString *(categoryID), NSNumber *(YMSponsorAction)>
+
 // Setting Keys — Diagnostics
 FOUNDATION_EXPORT NSString * const kYMLogFullscreenCalls;
 
@@ -84,6 +92,12 @@ typedef NS_ENUM(NSInteger, YMFlagOverrideState) {
 - (void)setDouble:(double)value forKey:(NSString *)key;
 - (NSArray<NSNumber *> *)speedOptions;
 - (NSArray<NSNumber *> *)guardWindowOptions;
+- (NSArray<NSNumber *> *)sbMinDurationOptions;
+- (NSArray<NSNumber *> *)sbToastDurationOptions;
+
+// SponsorBlock per-category behavior (0=Auto-skip, 1=Skip button, 2=Seekbar only, 3=Disabled)
+- (NSInteger)sponsorActionForCategory:(NSString *)categoryID;
+- (void)setSponsorAction:(NSInteger)action forCategory:(NSString *)categoryID;
 
 // Curated & custom A/B flag overrides (3-state: Default / Force Off / Force On)
 - (NSArray<YMCuratedFlag *> *)curatedFlags;

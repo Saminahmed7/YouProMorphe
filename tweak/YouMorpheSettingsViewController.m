@@ -1,5 +1,6 @@
 #import "YouMorpheSettingsViewController.h"
 #import "YouMorphePrefs.h"
+#import "YouMorpheSponsorBlock.h"
 
 #pragma mark - Row Model
 
@@ -37,6 +38,116 @@ typedef NS_ENUM(NSInteger, YMRowKind) {
 @end
 
 @implementation YMSection
+@end
+
+#pragma mark - SponsorBlock Category Modes Sub-Page
+
+@interface YMSponsorCategoriesViewController : UITableViewController
+@end
+
+@implementation YMSponsorCategoriesViewController {
+    NSArray<YMSponsorCategoryDef *> *_categories;
+}
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"Segment Categories";
+    self.tableView.cellLayoutMarginsFollowReadableWidth = YES;
+    _categories = [YouMorpheSponsorBlock allCategories];
+}
+
+- (UIImage *)colorDotImage:(UIColor *)color {
+    CGSize size = CGSizeMake(18, 18);
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    CGContextSetFillColorWithColor(ctx, color.CGColor);
+    CGContextFillEllipseInRect(ctx, CGRectMake(2, 2, 14, 14));
+    CGContextSetStrokeColorWithColor(ctx, [UIColor colorWithWhite:1.0 alpha:0.35].CGColor);
+    CGContextSetLineWidth(ctx, 1.0);
+    CGContextStrokeEllipseInRect(ctx, CGRectMake(2, 2, 14, 14));
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    return 1;
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return _categories.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return @"Choose how each SponsorBlock segment is handled";
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return @"Colors match Morphe / SponsorBlock on the timeline. Highlights always display as markers on the seekbar and are never skipped.";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *cellId = @"YMSBCatCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellId];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellId];
+        cell.textLabel.numberOfLines = 0;
+        cell.detailTextLabel.numberOfLines = 0;
+    }
+    YMSponsorCategoryDef *def = _categories[indexPath.row];
+    cell.textLabel.text = def.title;
+    cell.detailTextLabel.text = def.summary;
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    cell.imageView.image = [self colorDotImage:def.color];
+
+    YMSponsorAction action = (YMSponsorAction)[[YouMorphePrefs shared] sponsorActionForCategory:def.categoryID];
+    UILabel *badge = [[UILabel alloc] init];
+    badge.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    badge.text = [YouMorpheSponsorBlock labelForAction:action];
+    switch (action) {
+        case YMSponsorActionAutoSkip:    badge.textColor = [UIColor systemGreenColor]; break;
+        case YMSponsorActionManual:      badge.textColor = [UIColor systemOrangeColor]; break;
+        case YMSponsorActionSeekbarOnly: badge.textColor = [UIColor systemBlueColor]; break;
+        case YMSponsorActionDisabled:    badge.textColor = [UIColor secondaryLabelColor]; break;
+    }
+    [badge sizeToFit];
+    cell.accessoryView = badge;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    YMSponsorCategoryDef *def = _categories[indexPath.row];
+    BOOL isHighlight = [def.categoryID isEqualToString:@"poi_highlight"];
+    YMSponsorAction current = (YMSponsorAction)[[YouMorphePrefs shared] sponsorActionForCategory:def.categoryID];
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:def.title
+                                                                   message:def.summary
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSArray<NSNumber *> *choices = isHighlight
+        ? @[@(YMSponsorActionSeekbarOnly), @(YMSponsorActionDisabled)]
+        : @[@(YMSponsorActionAutoSkip), @(YMSponsorActionManual), @(YMSponsorActionSeekbarOnly), @(YMSponsorActionDisabled)];
+    for (NSNumber *choice in choices) {
+        YMSponsorAction act = (YMSponsorAction)choice.integerValue;
+        NSString *label = [YouMorpheSponsorBlock labelForAction:act];
+        if (act == current) label = [NSString stringWithFormat:@"%@  ✓", label];
+        [sheet addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            [[YouMorphePrefs shared] setSponsorAction:act forCategory:def.categoryID];
+            [weakSelf.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+    sheet.popoverPresentationController.sourceView = cell ?: self.view;
+    sheet.popoverPresentationController.sourceRect = cell ? cell.bounds : CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
+    [self presentViewController:sheet animated:YES completion:nil];
+}
+
 @end
 
 #pragma mark - Curated & Custom A/B Flags Sub-Page
@@ -569,7 +680,86 @@ typedef NS_ENUM(NSInteger, YMRowKind) {
              requiresRestart:NO],
     ];
 
-    // 3. Shorts
+    // 3. SponsorBlock (Morphe-style timeline colors, skip button, auto-skip)
+    YMSection *sb = [[YMSection alloc] init];
+    sb.title = @"SponsorBlock";
+    sb.footer = @"Uses the crowdsourced SponsorBlock database with Morphe-style colored timeline markers, a floating Skip pill, and Auto-skip with Undo. Private lookups send only a 4-character SHA-256 hash prefix so your watch history stays private.";
+
+    YMRow *sbCatsRow = [[YMRow alloc] init];
+    sbCatsRow.kind = YMRowKindAction;
+    sbCatsRow.title = @"Segment Categories & Colors";
+    sbCatsRow.subtitle = @"Set Auto-skip, Skip button, Seekbar only, or Disabled per category.";
+    sbCatsRow.categoryTitle = @"SponsorBlock";
+    sbCatsRow.detailBlock = ^NSString *{
+        NSUInteger active = 0;
+        for (YMSponsorCategoryDef *def in [YouMorpheSponsorBlock allCategories]) {
+            if ([prefs sponsorActionForCategory:def.categoryID] != YMSponsorActionDisabled) active++;
+        }
+        return [NSString stringWithFormat:@"%lu on", (unsigned long)active];
+    };
+    sbCatsRow.actionBlock = ^(UITableViewCell *cell, NSIndexPath *indexPath) {
+        YMSponsorCategoriesViewController *vc = [[YMSponsorCategoriesViewController alloc] init];
+        [weakSelf.navigationController pushViewController:vc animated:YES];
+    };
+
+    YMRow *sbMinDurRow = [[YMRow alloc] init];
+    sbMinDurRow.kind = YMRowKindPicker;
+    sbMinDurRow.title = @"Minimum Segment Duration";
+    sbMinDurRow.subtitle = @"Ignore segments shorter than this duration.";
+    sbMinDurRow.categoryTitle = @"SponsorBlock";
+    sbMinDurRow.detailBlock = ^NSString *{
+        return [NSString stringWithFormat:@"%.1fs", [prefs doubleForKey:kYMSBMinDuration]];
+    };
+    sbMinDurRow.actionBlock = ^(UITableViewCell *cell, NSIndexPath *indexPath) {
+        [weakSelf showDoublePickerTitle:@"Minimum Segment Duration"
+                                message:@"Segments shorter than this will not be drawn or skipped."
+                                options:[prefs sbMinDurationOptions]
+                              formatter:^NSString *(NSNumber *n) {
+                                  return n.doubleValue <= 0.0 ? @"No minimum (0.0s)" : [NSString stringWithFormat:@"%.1f seconds", n.doubleValue];
+                              }
+                                    key:kYMSBMinDuration
+                             sourceCell:cell];
+    };
+
+    YMRow *sbToastDurRow = [[YMRow alloc] init];
+    sbToastDurRow.kind = YMRowKindPicker;
+    sbToastDurRow.title = @"Undo Toast Duration";
+    sbToastDurRow.subtitle = @"How long the \"Skipped · Undo\" pill stays visible.";
+    sbToastDurRow.categoryTitle = @"SponsorBlock";
+    sbToastDurRow.detailBlock = ^NSString *{
+        return [NSString stringWithFormat:@"%.0fs", [prefs doubleForKey:kYMSBToastDuration]];
+    };
+    sbToastDurRow.actionBlock = ^(UITableViewCell *cell, NSIndexPath *indexPath) {
+        [weakSelf showDoublePickerTitle:@"Undo Toast Duration"
+                                message:@"Choose how long the Undo toast stays on screen after skipping."
+                                options:[prefs sbToastDurationOptions]
+                              formatter:^NSString *(NSNumber *n) { return [NSString stringWithFormat:@"%.0f seconds", n.doubleValue]; }
+                                    key:kYMSBToastDuration
+                             sourceCell:cell];
+    };
+
+    sb.rows = @[
+        [self switchRowTitle:@"Enable SponsorBlock"
+                    subtitle:@"Color sponsors, self-promos, intros, and more on the timeline and skip them."
+                    category:@"SponsorBlock"
+                         key:kYMSBEnabled
+             requiresRestart:NO],
+        sbCatsRow,
+        [self switchRowTitle:@"Private Lookups (SHA-256 Prefix)"
+                    subtitle:@"Send only 4 hex characters of the hashed video ID to protect privacy."
+                    category:@"SponsorBlock"
+                         key:kYMSBPrivateLookup
+             requiresRestart:NO],
+        [self switchRowTitle:@"Show \"Skipped · Undo\" Toast"
+                    subtitle:@"Show a brief floating pill so you can jump back if a skip wasn't wanted."
+                    category:@"SponsorBlock"
+                         key:kYMSBShowSkipToast
+             requiresRestart:NO],
+        sbMinDurRow,
+        sbToastDurRow,
+    ];
+
+    // 4. Shorts
     YMSection *shorts = [[YMSection alloc] init];
     shorts.title = @"Shorts";
     shorts.rows = @[
@@ -728,7 +918,7 @@ typedef NS_ENUM(NSInteger, YMRowKind) {
         resetRow,
     ];
 
-    self.allSections = @[player, video, shorts, layout, ab, misc];
+    self.allSections = @[player, video, sb, shorts, layout, ab, misc];
 }
 
 #pragma mark - Search

@@ -1,4 +1,5 @@
 #import "YouMorphePrefs.h"
+#import "YouMorpheSponsorBlock.h"
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 #import <UIKit/UIKit.h>
@@ -47,6 +48,14 @@ NSString * const kYMHideHUDMessages             = @"layout.hideHUDMessages";
 NSString * const kYMHideRawABSection            = @"ab.hideRawSection";
 NSString * const kYMCuratedFlagsKey             = @"ab.curatedOverrides";
 NSString * const kYMCustomFlagsKey              = @"ab.customOverrides";
+
+// SponsorBlock
+NSString * const kYMSBEnabled                   = @"sb.enabled";
+NSString * const kYMSBPrivateLookup             = @"sb.privateLookup";
+NSString * const kYMSBShowSkipToast             = @"sb.showSkipToast";
+NSString * const kYMSBMinDuration               = @"sb.minDuration";
+NSString * const kYMSBToastDuration             = @"sb.toastDuration";
+NSString * const kYMSBBehaviorsKey              = @"sb.behaviors";
 
 // Diagnostics
 NSString * const kYMLogFullscreenCalls          = @"diagnostics.logFullscreenCalls";
@@ -141,6 +150,13 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
             kYMHideSearchButton: @NO,
             kYMHideVoiceSearchButton: @NO,
             kYMHideHUDMessages: @NO,
+
+            // SponsorBlock (Morphe defaults)
+            kYMSBEnabled: @YES,
+            kYMSBPrivateLookup: @YES,
+            kYMSBShowSkipToast: @YES,
+            kYMSBMinDuration: @1.0,
+            kYMSBToastDuration: @4.0,
 
             // A/B Control — hide raw cryptic YTABConfig menu by default
             kYMHideRawABSection: @YES,
@@ -240,6 +256,37 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
     return @[@1.0, @2.0, @2.5, @4.0, @6.0];
 }
 
+- (NSArray<NSNumber *> *)sbMinDurationOptions {
+    return @[@0.0, @0.5, @1.0, @2.0, @3.0, @5.0];
+}
+
+- (NSArray<NSNumber *> *)sbToastDurationOptions {
+    return @[@2.0, @3.0, @4.0, @6.0, @8.0];
+}
+
+- (NSInteger)sponsorActionForCategory:(NSString *)categoryID {
+    if (categoryID.length == 0) return YMSponsorActionDisabled;
+    NSDictionary *dict = [self mutableDictForKey:kYMSBBehaviorsKey];
+    id val = dict[categoryID];
+    if ([val isKindOfClass:[NSNumber class]]) {
+        NSInteger raw = [val integerValue];
+        if (raw >= YMSponsorActionAutoSkip && raw <= YMSponsorActionDisabled) {
+            return raw;
+        }
+    }
+    YMSponsorCategoryDef *def = [YouMorpheSponsorBlock definitionForCategory:categoryID];
+    return def ? def.defaultAction : YMSponsorActionDisabled;
+}
+
+- (void)setSponsorAction:(NSInteger)action forCategory:(NSString *)categoryID {
+    if (categoryID.length == 0) return;
+    NSMutableDictionary *dict = [self mutableDictForKey:kYMSBBehaviorsKey];
+    NSInteger clamped = MAX((NSInteger)YMSponsorActionAutoSkip, MIN((NSInteger)YMSponsorActionDisabled, action));
+    dict[categoryID] = @(clamped);
+    [self.defaults setObject:dict forKey:[self storageKeyForKey:kYMSBBehaviorsKey]];
+    [[YouMorpheSponsorBlock shared] refreshAllBars];
+}
+
 - (NSArray<YMCuratedFlag *> *)curatedFlags {
     return self.cachedCuratedFlags;
 }
@@ -324,7 +371,10 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
     NSMutableDictionary *settings = [NSMutableDictionary dictionary];
     for (NSString *key in self.registeredDefaults.allKeys) {
         id fallback = self.registeredDefaults[key];
-        if ([key isEqualToString:kYMDefaultPlaybackSpeed] || [key isEqualToString:kYMAutoFullscreenGuardSeconds]) {
+        if ([key isEqualToString:kYMDefaultPlaybackSpeed] ||
+            [key isEqualToString:kYMAutoFullscreenGuardSeconds] ||
+            [key isEqualToString:kYMSBMinDuration] ||
+            [key isEqualToString:kYMSBToastDuration]) {
             settings[key] = @([self doubleForKey:key]);
         } else {
             settings[key] = @([self boolForKey:key]);
@@ -337,6 +387,7 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
         @"tweakVersion": @(YOUMORPHE_VERSION),
         @"exportedAt": [[[NSISO8601DateFormatter alloc] init] stringFromDate:[NSDate date]] ?: @"",
         @"settings": settings,
+        @"sponsorBlockBehaviors": [self mutableDictForKey:kYMSBBehaviorsKey],
         @"curatedABOverrides": [self mutableDictForKey:kYMCuratedFlagsKey],
         @"customABOverrides": [self mutableDictForKey:kYMCustomFlagsKey],
     };
@@ -380,13 +431,30 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
             if (!self.registeredDefaults[key]) continue;
             id val = settings[key];
             if (![val isKindOfClass:[NSNumber class]]) continue;
-            if ([key isEqualToString:kYMDefaultPlaybackSpeed] || [key isEqualToString:kYMAutoFullscreenGuardSeconds]) {
+            if ([key isEqualToString:kYMDefaultPlaybackSpeed] ||
+                [key isEqualToString:kYMAutoFullscreenGuardSeconds] ||
+                [key isEqualToString:kYMSBMinDuration] ||
+                [key isEqualToString:kYMSBToastDuration]) {
                 [self setDouble:[val doubleValue] forKey:key];
             } else {
                 [self setBool:[val boolValue] forKey:key];
             }
             count++;
         }
+    }
+
+    id sbObj = root[@"sponsorBlockBehaviors"];
+    if ([sbObj isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *clean = [NSMutableDictionary dictionary];
+        for (id k in (NSDictionary *)sbObj) {
+            id v = sbObj[k];
+            if ([k isKindOfClass:[NSString class]] && [v isKindOfClass:[NSNumber class]]) {
+                NSInteger clamped = MAX((NSInteger)YMSponsorActionAutoSkip, MIN((NSInteger)YMSponsorActionDisabled, [v integerValue]));
+                clean[k] = @(clamped);
+                count++;
+            }
+        }
+        [self.defaults setObject:clean forKey:[self storageKeyForKey:kYMSBBehaviorsKey]];
     }
 
     id curatedObj = root[@"curatedABOverrides"];
@@ -427,6 +495,7 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
     for (NSString *key in self.registeredDefaults.allKeys) {
         [self.defaults removeObjectForKey:[self storageKeyForKey:key]];
     }
+    [self.defaults removeObjectForKey:[self storageKeyForKey:kYMSBBehaviorsKey]];
     [self.defaults removeObjectForKey:[self storageKeyForKey:kYMCuratedFlagsKey]];
     [self.defaults removeObjectForKey:[self storageKeyForKey:kYMCustomFlagsKey]];
 }
@@ -490,8 +559,9 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
     [report appendFormat:@"YouMorphe v%s\n", YOUMORPHE_VERSION];
     [report appendFormat:@"YouTube: %@ (%@)\n", appVersion, buildVersion];
     [report appendFormat:@"Device: %@ / iOS %@\n", deviceModel, iosVersion];
-    [report appendFormat:@"UIDesignRequiresCompatibility (Liquid Glass opt-out): %@\n\n",
+    [report appendFormat:@"UIDesignRequiresCompatibility (Liquid Glass opt-out): %@\n",
      designCompat ? ([designCompat boolValue] ? @"YES" : @"NO") : @"unset"];
+    [report appendFormat:@"%@\n\n", [[YouMorpheSponsorBlock shared] diagnosticsLine]];
 
     [report appendString:@"--- Bundled Dylibs ---\n"];
     NSArray<NSString *> *dylibs = [self loadedDylibNames];

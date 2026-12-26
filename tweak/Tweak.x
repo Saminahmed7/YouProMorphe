@@ -5,6 +5,7 @@
 #import <substrate.h>
 #import "YouMorphePrefs.h"
 #import "YouMorpheSettingsViewController.h"
+#import "YouMorpheSponsorBlock.h"
 
 #pragma mark - Minimal Verified Forward Declarations
 
@@ -124,6 +125,12 @@ static const int kYTIconTune = 530; // YT_TUNE from YouTubeHeader/YTIcon.h
 - (void)showSmallScreen;
 @end
 
+@interface YTInlinePlayerBarContainerView : UIView
+@end
+
+@interface YTWatchFloatingMiniplayerProgressBarView : UIView
+@end
+
 @interface YTIPivotBarItemRenderer : NSObject
 - (NSString *)pivotIdentifier;
 @end
@@ -232,11 +239,122 @@ static void ym_overrideIdNil(Class cls, const char *selName, const char *expecte
     MSHookMessageEx(cls, sel, fn, NULL);
 }
 
+static IMP ym_origSingleVideoTimeChanged = NULL;
+static IMP ym_origMutatedVideoTimeChanged = NULL;
+
+static double ym_sb_extractPlayerDuration(id player) {
+    if (!player) return 0.0;
+    NSArray<NSString *> *sels = @[@"currentVideoTotalMediaTime", @"currentVideoDuration", @"totalMediaTime"];
+    for (NSString *name in sels) {
+        SEL sel = NSSelectorFromString(name);
+        if (![player respondsToSelector:sel]) continue;
+        Method m = class_getInstanceMethod([player class], sel);
+        if (!m) continue;
+        const char *enc = method_getTypeEncoding(m);
+        if (!enc) continue;
+        if (enc[0] == 'd') {
+            return ((double (*)(id, SEL))method_getImplementation(m))(player, sel);
+        }
+        if (enc[0] == 'f') {
+            return (double)((float (*)(id, SEL))method_getImplementation(m))(player, sel);
+        }
+    }
+    return 0.0;
+}
+
+static double ym_sb_extractCurrentTime(id player, double fallbackTime) {
+    if (!player) return fallbackTime;
+    SEL sel = NSSelectorFromString(@"currentVideoMediaTime");
+    if ([player respondsToSelector:sel]) {
+        Method m = class_getInstanceMethod([player class], sel);
+        if (m) {
+            const char *enc = method_getTypeEncoding(m);
+            if (enc && enc[0] == 'd') {
+                double t = ((double (*)(id, SEL))method_getImplementation(m))(player, sel);
+                if (t > 0.0) return t;
+            }
+        }
+    }
+    return fallbackTime;
+}
+
+static NSString *ym_sb_extractVideoID(id obj) {
+    if (!obj) return nil;
+    if ([obj isKindOfClass:[NSString class]]) return obj;
+    for (NSString *selName in @[@"contentVideoID", @"videoID", @"videoId", @"currentVideoID"]) {
+        SEL sel = NSSelectorFromString(selName);
+        if ([obj respondsToSelector:sel]) {
+            Method m = class_getInstanceMethod([obj class], sel);
+            if (!m) continue;
+            const char *enc = method_getTypeEncoding(m);
+            if (!enc || enc[0] != '@') continue;
+            id val = ((id (*)(id, SEL))method_getImplementation(m))(obj, sel);
+            if ([val isKindOfClass:[NSString class]] && [val length] > 0) return val;
+        }
+    }
+    SEL detailsSel = NSSelectorFromString(@"videoDetails");
+    if ([obj respondsToSelector:detailsSel]) {
+        Method m = class_getInstanceMethod([obj class], detailsSel);
+        const char *enc = m ? method_getTypeEncoding(m) : NULL;
+        if (enc && enc[0] == '@') {
+            id details = ((id (*)(id, SEL))method_getImplementation(m))(obj, detailsSel);
+            if (details && details != obj) return ym_sb_extractVideoID(details);
+        }
+    }
+    return nil;
+}
+
+static void ym_hookedSingleVideoTimeChanged(id self, SEL _cmd, id video, double time) {
+    if (ym_origSingleVideoTimeChanged) {
+        ((void (*)(id, SEL, id, double))ym_origSingleVideoTimeChanged)(self, _cmd, video, time);
+    }
+    if ([self isKindOfClass:[UIViewController class]]) {
+        double t = ym_sb_extractCurrentTime(self, time);
+        double d = ym_sb_extractPlayerDuration(self);
+        [[YouMorpheSponsorBlock shared] player:(UIViewController *)self didUpdateTime:t duration:d];
+    }
+}
+
+static void ym_hookedMutatedVideoTimeChanged(id self, SEL _cmd, id video, double time) {
+    if (ym_origMutatedVideoTimeChanged) {
+        ((void (*)(id, SEL, id, double))ym_origMutatedVideoTimeChanged)(self, _cmd, video, time);
+    }
+    if ([self isKindOfClass:[UIViewController class]]) {
+        double t = ym_sb_extractCurrentTime(self, time);
+        double d = ym_sb_extractPlayerDuration(self);
+        [[YouMorpheSponsorBlock shared] player:(UIViewController *)self didUpdateTime:t duration:d];
+    }
+}
+
+static void ym_installSponsorBlockTimeHooks(void) {
+    Class playerCls = objc_getClass("YTPlayerViewController");
+    if (!playerCls) return;
+
+    SEL s1 = sel_registerName("singleVideo:currentVideoTimeDidChange:");
+    Method m1 = class_getInstanceMethod(playerCls, s1);
+    if (m1) {
+        const char *enc = method_getTypeEncoding(m1);
+        if (enc && strcmp(enc, "v32@0:8@16d24") == 0) {
+            MSHookMessageEx(playerCls, s1, (IMP)ym_hookedSingleVideoTimeChanged, &ym_origSingleVideoTimeChanged);
+        }
+    }
+
+    SEL s2 = sel_registerName("potentiallyMutatedSingleVideo:currentVideoTimeDidChange:");
+    Method m2 = class_getInstanceMethod(playerCls, s2);
+    if (m2) {
+        const char *enc = method_getTypeEncoding(m2);
+        if (enc && strcmp(enc, "v32@0:8@16d24") == 0) {
+            MSHookMessageEx(playerCls, s2, (IMP)ym_hookedMutatedVideoTimeChanged, &ym_origMutatedVideoTimeChanged);
+        }
+    }
+}
+
 // Installed inside didFinishLaunchingWithOptions (AFTER all dylib ctors, including YouPro.dylib!)
 // so YouMorphe ALWAYS wins over YouPro's Liquid Glass & frosted pivot bar overrides.
 static void ym_installLateOverrides(void) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        ym_installSponsorBlockTimeHooks();
         YouMorphePrefs *prefs = [YouMorphePrefs shared];
         Class coldCls = objc_getClass("YTColdConfig");
         Class coldImplCls = objc_getClass("YTColdConfigMainAppCoreClientImpl");
@@ -813,6 +931,18 @@ static void ym_safeExitFullscreen(YTPlayerViewController *player, NSString *reas
     if ([prefs boolForKey:kYMOpenShortsAsRegularVideo]) {
         [self performSelector:@selector(ym_openShortAsRegular) withObject:nil afterDelay:0.6];
     }
+
+    NSString *vid = ym_sb_extractVideoID(self);
+    if (vid.length > 0) {
+        [[YouMorpheSponsorBlock shared] player:self didActivateVideoID:vid];
+    }
+}
+
+- (void)playbackController:(id)playbackController didActivateVideo:(id)video withPlaybackData:(id)playbackData {
+    %orig;
+    ym_activePlayerVC = self;
+    NSString *vid = ym_sb_extractVideoID(self) ?: ym_sb_extractVideoID(video) ?: ym_sb_extractVideoID(playbackData);
+    [[YouMorpheSponsorBlock shared] player:self didActivateVideoID:vid];
 }
 
 - (void)didPressToggleFullscreen {
@@ -837,6 +967,7 @@ static void ym_safeExitFullscreen(YTPlayerViewController *player, NSString *reas
     %orig;
     ym_activePlayerVC = self;
     ym_lastPlayerViewLayout = layout;
+    [[YouMorpheSponsorBlock shared] player:self didChangeLayout:layout];
     [prefs logFullscreenEvent:[NSString stringWithFormat:@"YTPlayerViewController.setPlayerViewLayout:%d (prev:%d)", layout, prev]];
 
     // Verified on YouTube 21.51.1 iPadOS 27.2.1:
@@ -1024,6 +1155,20 @@ static void ym_safeExitFullscreen(YTPlayerViewController *player, NSString *reas
         return;
     }
     %orig;
+}
+
+- (void)layoutSubviews {
+    %orig;
+    [[YouMorpheSponsorBlock shared] registerAndLayoutBar:self fullHeight:NO];
+}
+
+%end
+
+%hook YTWatchFloatingMiniplayerProgressBarView
+
+- (void)layoutSubviews {
+    %orig;
+    [[YouMorpheSponsorBlock shared] registerAndLayoutBar:self fullHeight:YES];
 }
 
 %end
