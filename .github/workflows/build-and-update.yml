@@ -91,7 +91,7 @@ jobs:
     name: Build YouMorphe & Repackage YouPro IPA
     needs: check
     if: needs.check.outputs.needs_update == 'true'
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -110,7 +110,7 @@ jobs:
         with:
           path: |
             ~/theos
-          key: theos-sdks-${{ runner.os }}-v1
+          key: theos-sdks-${{ runner.os }}-${{ runner.arch }}-v1
 
       - name: Install Theos & iOS SDKs
         if: steps.cache-theos.outputs.cache-hit != 'true'
@@ -121,9 +121,8 @@ jobs:
           git clone --depth 1 https://github.com/theos/sdks.git ~/theos/sdks
 
       - name: Build YouMorphe.deb with Theos
-        env:
-          THEOS: /Users/runner/theos
         run: |
+          export THEOS="$HOME/theos"
           cd tweak
           make package FINALPACKAGE=1
           ls -lh packages/*.deb
