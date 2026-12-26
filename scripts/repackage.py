@@ -42,6 +42,20 @@ def read_morphe_version(control_path: Path) -> str:
     return m.group(1).strip()
 
 
+def compute_bundle_build_version(upstream_version: str, morphe_version: str) -> str:
+    """Create a strictly monotonic CFBundleVersion matching SideStore buildVersion.
+
+    Example: upstream 21.51.1 + morphe 1.3.0 -> 21.51.1.10300
+    (Keeps CFBundleShortVersionString untouched at 21.51.1 for YouTube compatibility.)
+    """
+    nums = [int(p) for p in re.findall(r"\d+", morphe_version)]
+    major = nums[0] if len(nums) > 0 else 0
+    minor = nums[1] if len(nums) > 1 else 0
+    patch = nums[2] if len(nums) > 2 else 0
+    encoded = major * 10000 + minor * 100 + patch
+    return f"{upstream_version}.{encoded}"
+
+
 def fetch_json(url: str, timeout: int = 20) -> dict[str, Any]:
     req = urllib.request.Request(url, headers={"User-Agent": "YouMorphe-Updater/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -156,6 +170,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         "upstream_url": picked["downloadURL"],
         "upstream_min_os": picked["minOSVersion"],
         "morphe_version": morphe_ver,
+        "bundle_build_version": compute_bundle_build_version(yt_ver, morphe_ver),
         "release_tag": release_tag,
         "output_filename": output_filename,
         "upstream_source": args.upstream_url,
@@ -385,9 +400,15 @@ def cmd_repackage(args: argparse.Namespace) -> int:
 
         if args.disable_liquid_glass:
             info["UIDesignRequiresCompatibility"] = True
+            needs_repack = True
+
+        if args.bundle_build_version:
+            info["CFBundleVersion"] = args.bundle_build_version
+            needs_repack = True
+
+        if needs_repack:
             with open(info_plist, "wb") as fh:
                 plistlib.dump(info, fh)
-            needs_repack = True
 
         if strip_dylibs or strip_bundles:
             removed_cmds = strip_dylib_load_commands(app_dir, strip_dylibs)
@@ -420,11 +441,15 @@ def cmd_repackage(args: argparse.Namespace) -> int:
             compression=args.compression,
         )
 
-        # Inspect final output IPA for accurate release notes
+        # Inspect final output IPA for accurate release notes & exact Info.plist versions
         verify_dir = tmp_path / "verify"
         verify_dir.mkdir()
         extract_ipa(output_ipa, verify_dir)
         verify_app = find_app_dir(verify_dir)
+        with open(verify_app / "Info.plist", "rb") as fh:
+            final_info = plistlib.load(fh)
+        manifest["appVersion"] = final_info.get("CFBundleShortVersionString", manifest["appVersion"])
+        manifest["appBuild"] = final_info.get("CFBundleVersion", manifest["appBuild"])
         manifest["after"] = list_bundled_items(verify_app)
         manifest["outputSize"] = output_ipa.stat().st_size
 
@@ -486,6 +511,8 @@ def cmd_update_source(args: argparse.Namespace) -> int:
     if source.get("apps"):
         existing_versions = source["apps"][0].get("versions", [])
 
+    # Match CFBundleVersion inside the built IPA exactly so SideStore validates AND offers Updates.
+    actual_build_version = str(manifest.get("appBuild") or "").strip()
     new_entry = {
         "version": args.upstream_version,
         "date": args.release_date,
@@ -494,13 +521,16 @@ def cmd_update_source(args: argparse.Namespace) -> int:
         "size": size,
         "minOSVersion": picked.get("minOSVersion", args.min_os),
     }
+    if actual_build_version:
+        new_entry["buildVersion"] = actual_build_version
 
-    # Replace same (version, downloadURL) if rebuilding, otherwise prepend and cap history.
+    # Replace same (version, buildVersion, downloadURL) if rebuilding, otherwise prepend and cap history.
     deduped = [
         v
         for v in existing_versions
         if not (
             v.get("version") == new_entry["version"]
+            and v.get("buildVersion", "") == new_entry.get("buildVersion", "")
             and v.get("downloadURL") == new_entry["downloadURL"]
         )
     ]
@@ -524,6 +554,8 @@ def cmd_update_source(args: argparse.Namespace) -> int:
         "appPermissions": picked.get("appPermissions", {}),
         "versions": versions_list,
     }
+    if actual_build_version:
+        app_obj["buildVersion"] = actual_build_version
     source["apps"] = [app_obj]
     if args.source_url:
         source["sourceURL"] = args.source_url
@@ -574,6 +606,11 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Set UIDesignRequiresCompatibility=true in Info.plist to prevent iPadOS 26 Liquid Glass tab overlap/passthrough bugs",
+    )
+    p_rep.add_argument(
+        "--bundle-build-version",
+        default="",
+        help="Optional CFBundleVersion written to Info.plist (matched to SideStore buildVersion)",
     )
     p_rep.add_argument("--strip-dylib", action="append", default=[], help="Additional .dylib to strip")
     p_rep.add_argument("--no-fakesign", action="store_true", help="Do not pass -s to cyan")

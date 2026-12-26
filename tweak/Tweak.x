@@ -65,6 +65,8 @@ static const int kYTIconTune = 530; // YT_TUNE from YouTubeHeader/YTIcon.h
 
 @interface YTMainAppVideoPlayerOverlayViewController : UIViewController
 - (void)setPlaybackRate:(CGFloat)rate;
+- (BOOL)isFullscreen;
+- (void)didPressToggleFullscreen;
 @end
 
 @interface MLFormat : NSObject
@@ -109,6 +111,7 @@ static const int kYTIconTune = 530; // YT_TUNE from YouTubeHeader/YTIcon.h
 
 @interface YTWatchController : NSObject
 - (void)showFullScreen;
+- (void)showSmallScreen;
 @end
 
 @interface YTIPivotBarItemRenderer : NSObject
@@ -261,8 +264,10 @@ static CFTimeInterval ym_lastUserFullscreenIntentTime = 0;
 static CFTimeInterval ym_lastLandscapeRotationTime = 0;
 static UIDeviceOrientation ym_lastOrientation = UIDeviceOrientationUnknown;
 static int ym_lastPlayerViewLayout = -1;
+static BOOL ym_didAutoExitForCurrentVideo = NO;
 static CFTimeInterval ym_lastTouchLogTime = 0;
 __weak static YTPlayerViewController *ym_activePlayerVC = nil;
+__weak static YTWatchController *ym_activeWatchController = nil;
 
 #pragma mark - Active Player Per-Video Quality Bridges
 
@@ -552,12 +557,58 @@ static BOOL ym_shouldBlockFullscreen(NSString *source) {
 
 #pragma mark - Player & Auto-Fullscreen Prevention Hooks
 
+static BOOL ym_isPlayerCurrentlyFullscreen(YTPlayerViewController *player) {
+    if (!player) return NO;
+    @try {
+        id overlay = [player activeVideoPlayerOverlay];
+        if (overlay && [overlay respondsToSelector:@selector(isFullscreen)]) {
+            return [(YTMainAppVideoPlayerOverlayViewController *)overlay isFullscreen];
+        }
+    } @catch (NSException *ex) {}
+    return (ym_lastPlayerViewLayout == 3);
+}
+
+static void ym_safeExitFullscreen(YTPlayerViewController *player, NSString *reason) {
+    YouMorphePrefs *prefs = [YouMorphePrefs shared];
+    @try {
+        id watch = ym_activeWatchController;
+        if (!watch && player) {
+            @try {
+                watch = [player valueForKey:@"_UIDelegate"];
+            } @catch (NSException *ex) {}
+        }
+        if (watch && [watch respondsToSelector:@selector(showSmallScreen)]) {
+            [prefs logFullscreenEvent:[NSString stringWithFormat:@"AUTO-EXIT via showSmallScreen (%@)", reason]];
+            [(YTWatchController *)watch showSmallScreen];
+            return;
+        }
+        id overlay = player ? [player activeVideoPlayerOverlay] : nil;
+        if (overlay && [overlay respondsToSelector:@selector(isFullscreen)] &&
+            [(YTMainAppVideoPlayerOverlayViewController *)overlay isFullscreen] &&
+            [overlay respondsToSelector:@selector(didPressToggleFullscreen)]) {
+            [prefs logFullscreenEvent:[NSString stringWithFormat:@"AUTO-EXIT via overlay.didPressToggleFullscreen (%@)", reason]];
+            [(YTMainAppVideoPlayerOverlayViewController *)overlay didPressToggleFullscreen];
+            return;
+        }
+        [prefs logFullscreenEvent:[NSString stringWithFormat:@"AUTO-EXIT skipped: no safe exit selector (%@)", reason]];
+    } @catch (NSException *ex) {
+        [prefs logFullscreenEvent:[NSString stringWithFormat:@"AUTO-EXIT exception: %@", ex.reason]];
+    }
+}
+
 %hook YTWatchController
 
 - (void)showFullScreen {
+    ym_activeWatchController = self;
     if (ym_shouldBlockFullscreen(@"YTWatchController.showFullScreen")) {
         return;
     }
+    %orig;
+}
+
+- (void)showSmallScreen {
+    ym_activeWatchController = self;
+    [[YouMorphePrefs shared] logFullscreenEvent:@"YTWatchController.showSmallScreen"];
     %orig;
 }
 
@@ -585,6 +636,7 @@ static BOOL ym_shouldBlockFullscreen(NSString *source) {
 
     ym_activePlayerVC = self;
     ym_lastVideoLoadTime = CACurrentMediaTime();
+    ym_didAutoExitForCurrentVideo = NO;
     YouMorphePrefs *prefs = [YouMorphePrefs shared];
     [prefs logFullscreenEvent:@"YTPlayerViewController.loadWithPlayerTransition"];
 
@@ -601,6 +653,12 @@ static BOOL ym_shouldBlockFullscreen(NSString *source) {
 }
 
 - (void)didPressToggleFullscreen {
+    // NEVER block exiting fullscreen!
+    if (ym_isPlayerCurrentlyFullscreen(self)) {
+        [[YouMorphePrefs shared] logFullscreenEvent:@"ALLOW exit didPressToggleFullscreen"];
+        %orig;
+        return;
+    }
     if (ym_shouldBlockFullscreen(@"YTPlayerViewController.didPressToggleFullscreen")) {
         return;
     }
@@ -611,19 +669,34 @@ static BOOL ym_shouldBlockFullscreen(NSString *source) {
     YouMorphePrefs *prefs = [YouMorphePrefs shared];
     int prev = ym_lastPlayerViewLayout;
 
+    // ALWAYS call %orig first so YouTube's internal layout state never desyncs
+    // (swallowing layout 3 trapped users inside fullscreen in v1.2.1!).
+    %orig;
+    ym_activePlayerVC = self;
+    ym_lastPlayerViewLayout = layout;
+    [prefs logFullscreenEvent:[NSString stringWithFormat:@"YTPlayerViewController.setPlayerViewLayout:%d (prev:%d)", layout, prev]];
+
     // Verified on YouTube 21.51.1 iPadOS 27.2.1:
     //   0 = hidden/closed, 1 = miniplayer, 2 = inline watch page, 3 = fullscreen
-    if ((prev == -1 || prev == 0 || prev == 1) && layout == 2) {
-        ym_lastVideoLoadTime = CACurrentMediaTime();
-        [prefs logFullscreenEvent:[NSString stringWithFormat:@"videoOpened (%d->2)", prev]];
+    if (layout == 0 || layout == 1) {
+        ym_didAutoExitForCurrentVideo = NO;
+        return;
     }
 
-    if (layout == 3) {
+    if ((prev == -1 || prev == 0 || prev == 1) && layout == 2) {
+        ym_lastVideoLoadTime = CACurrentMediaTime();
+        ym_didAutoExitForCurrentVideo = NO;
+        [prefs logFullscreenEvent:[NSString stringWithFormat:@"videoOpened (%d->2)", prev]];
+        return;
+    }
+
+    if (layout == 3 && !ym_didAutoExitForCurrentVideo) {
         if ((prev == -1 || prev == 0 || prev == 1) && ym_lastVideoLoadTime <= 0) {
             ym_lastVideoLoadTime = CACurrentMediaTime();
         }
-        BOOL block = ym_shouldBlockFullscreen([NSString stringWithFormat:@"setPlayerViewLayout:%d->3", prev]);
-        if (block) {
+        BOOL shouldExit = ym_shouldBlockFullscreen([NSString stringWithFormat:@"setPlayerViewLayout:%d->3", prev]);
+        if (shouldExit) {
+            ym_didAutoExitForCurrentVideo = YES;
             if ([prefs boolForKey:kYMLogFullscreenCalls]) {
                 NSArray<NSString *> *syms = [NSThread callStackSymbols];
                 NSUInteger limit = MIN(syms.count, (NSUInteger)6);
@@ -631,20 +704,21 @@ static BOOL ym_shouldBlockFullscreen(NSString *source) {
                     [prefs logFullscreenEvent:[NSString stringWithFormat:@"  frame%lu: %@", (unsigned long)i, syms[i]]];
                 }
             }
-            if (prev == 2) {
-                // Keep player inline at layout 2.
-                return;
-            }
-            // If jumping straight from closed/miniplayer (0/1) to fullscreen (3), open inline (2).
-            ym_lastPlayerViewLayout = 2;
-            %orig(2);
-            return;
+            // Wait briefly for YouTube's transition to settle, then exit cleanly using YouTube's own API.
+            // ym_didAutoExitForCurrentVideo ensures this fires AT MOST ONCE per video open.
+            __weak YTPlayerViewController *weakPlayer = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                YTPlayerViewController *strongPlayer = weakPlayer;
+                if (!strongPlayer || ym_lastPlayerViewLayout != 3) return;
+                CFTimeInterval now = CACurrentMediaTime();
+                if (ym_lastUserFullscreenIntentTime > 0 && (now - ym_lastUserFullscreenIntentTime) < 2.0) return;
+                if (ym_lastLandscapeRotationTime >= ym_lastVideoLoadTime &&
+                    ym_lastLandscapeRotationTime > 0 &&
+                    (now - ym_lastLandscapeRotationTime) < 2.0) return;
+                ym_safeExitFullscreen(strongPlayer, [NSString stringWithFormat:@"%d->3", prev]);
+            });
         }
     }
-
-    ym_lastPlayerViewLayout = layout;
-    [prefs logFullscreenEvent:[NSString stringWithFormat:@"YTPlayerViewController.setPlayerViewLayout:%d (prev:%d)", layout, prev]];
-    %orig;
 }
 
 %new

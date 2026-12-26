@@ -59,6 +59,7 @@ jobs:
       upstream_url: ${{ steps.check.outputs.upstream_url }}
       upstream_min_os: ${{ steps.check.outputs.upstream_min_os }}
       morphe_version: ${{ steps.check.outputs.morphe_version }}
+      bundle_build_version: ${{ steps.check.outputs.bundle_build_version }}
       release_tag: ${{ steps.check.outputs.release_tag }}
       output_filename: ${{ steps.check.outputs.output_filename }}
     steps:
@@ -164,6 +165,7 @@ jobs:
             --tweak "$DEB_PATH" \
             --output "out/${{ needs.check.outputs.output_filename }}" \
             --manifest out/manifest.json \
+            --bundle-build-version "${{ needs.check.outputs.bundle_build_version }}" \
             $STRIP_FLAG \
             $GLASS_FLAG \
             "${EXTRA_ARGS[@]}"
