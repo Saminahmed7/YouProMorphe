@@ -98,9 +98,10 @@ jobs:
       - name: Install build tools (ldid, dpkg, make, python deps)
         run: |
           brew install ldid dpkg make || true
-          python3 -m pip install --upgrade pip
-          python3 -m pip install --upgrade lief
-          python3 -m pip install --force-reinstall https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+          python3 -m venv "$HOME/ym-venv"
+          "$HOME/ym-venv/bin/pip" install --upgrade pip lief
+          "$HOME/ym-venv/bin/pip" install --force-reinstall https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+          echo "$HOME/ym-venv/bin" >> "$GITHUB_PATH"
 
       - name: Cache Theos & SDKs
         id: cache-theos
