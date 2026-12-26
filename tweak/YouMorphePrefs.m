@@ -146,7 +146,7 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
         };
 
         _cachedCuratedFlags = @[
-            // Player controls (verified from YTLite / PoomSmart ecosystem)
+            // Verified [OK] in YouTube 21.51.1 on iPadOS 27.2.1
             [[YMCuratedFlag alloc] initWithClassName:@"YTColdConfig"
                                         selectorName:@"removeNextPaddleForSingletonVideos"
                                                title:@"Hide Next Button on Single Videos"
@@ -172,18 +172,6 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
                                             category:@"Player Controls"
                                      requiresRestart:YES],
             [[YMCuratedFlag alloc] initWithClassName:@"YTColdConfig"
-                                        selectorName:@"videoZoomFreeZoomEnabledGlobalConfig"
-                                               title:@"Pinch-to-Zoom (Free Zoom)"
-                                             summary:@"Controls YouTube's built-in pinch-to-zoom video magnification feature."
-                                            category:@"Player Controls"
-                                     requiresRestart:YES],
-            [[YMCuratedFlag alloc] initWithClassName:@"YTColdConfig"
-                                        selectorName:@"isLandscapeEngagementPanelSwipeRightToDismissEnabled"
-                                               title:@"Swipe Right to Close Side Panel"
-                                             summary:@"Dismiss comments or description panels in fullscreen with a right swipe."
-                                            category:@"Player Controls"
-                                     requiresRestart:YES],
-            [[YMCuratedFlag alloc] initWithClassName:@"YTColdConfig"
                                         selectorName:@"queueClientGlobalConfigEnableFloatingPlaylistMinibar"
                                                title:@"Floating Playlist Minibar"
                                              summary:@"Turn Off to restore the older docked playlist bar instead of floating UI."
@@ -196,12 +184,6 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
                                                title:@"Grouped Settings Layout (Cairo)"
                                              summary:@"Controls YouTube's newer grouped settings menu layout. Restart to apply."
                                             category:@"Interface"
-                                     requiresRestart:YES],
-            [[YMCuratedFlag alloc] initWithClassName:@"YTColdConfig"
-                                        selectorName:@"enableChipsInTheCommentsHeaderIos"
-                                               title:@"Show Comment Sort Chips"
-                                             summary:@"Shows or hides the Top / Newest / Timed filter pills above comments."
-                                            category:@"Comments"
                                      requiresRestart:YES],
             [[YMCuratedFlag alloc] initWithClassName:@"YTColdConfig"
                                         selectorName:@"enableHideChipsInTheCommentsHeaderOnScrollIos"
@@ -247,7 +229,7 @@ static const NSUInteger kYMMaxFullscreenLogs = 80;
 }
 
 - (NSArray<NSNumber *> *)speedOptions {
-    return @[@0.0, @0.5, @0.75, @1.0, @1.25, @1.5, @1.75, @2.0, @2.5, @3.0];
+    return @[@0.0, @0.5, @0.75, @1.0, @1.25, @1.5, @1.75, @2.0, @2.5, @3.0, @3.5, @4.0, @5.0];
 }
 
 - (NSArray<NSNumber *> *)guardWindowOptions {

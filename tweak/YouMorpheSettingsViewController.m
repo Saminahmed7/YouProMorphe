@@ -709,8 +709,8 @@ typedef NS_ENUM(NSInteger, YMRowKind) {
     misc.rows = @[
         exportRow,
         importRow,
-        [self switchRowTitle:@"Log Fullscreen Trigger Calls"
-                    subtitle:@"Record which internal calls try to open fullscreen (turn on only when debugging)."
+        [self switchRowTitle:@"Log Fullscreen & Touch Calls"
+                    subtitle:@"Record fullscreen transitions and top-bar channel tab hits (turn on only when debugging)."
                     category:@"Miscellaneous"
                          key:kYMLogFullscreenCalls
              requiresRestart:NO],

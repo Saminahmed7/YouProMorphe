@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <strings.h>
 #import <substrate.h>
 #import "YouMorphePrefs.h"
 #import "YouMorpheSettingsViewController.h"
@@ -259,6 +260,8 @@ static CFTimeInterval ym_lastVideoLoadTime = 0;
 static CFTimeInterval ym_lastUserFullscreenIntentTime = 0;
 static CFTimeInterval ym_lastLandscapeRotationTime = 0;
 static UIDeviceOrientation ym_lastOrientation = UIDeviceOrientationUnknown;
+static int ym_lastPlayerViewLayout = -1;
+static CFTimeInterval ym_lastTouchLogTime = 0;
 __weak static YTPlayerViewController *ym_activePlayerVC = nil;
 
 #pragma mark - Active Player Per-Video Quality Bridges
@@ -530,6 +533,23 @@ static BOOL ym_shouldBlockFullscreen(NSString *source) {
 
 %end
 
+#pragma mark - User Fullscreen Action Detection (Version-Resilient)
+
+%hook UIApplication
+
+- (BOOL)sendAction:(SEL)action to:(id)target from:(id)sender forEvent:(UIEvent *)event {
+    if (action) {
+        const char *name = sel_getName(action);
+        if (name && (strcasestr(name, "fullscreen") || strcasestr(name, "full_screen"))) {
+            ym_lastUserFullscreenIntentTime = CACurrentMediaTime();
+            [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"userAction %s", name]];
+        }
+    }
+    return %orig;
+}
+
+%end
+
 #pragma mark - Player & Auto-Fullscreen Prevention Hooks
 
 %hook YTWatchController
@@ -588,7 +608,42 @@ static BOOL ym_shouldBlockFullscreen(NSString *source) {
 }
 
 - (void)setPlayerViewLayout:(int)layout {
-    [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"YTPlayerViewController.setPlayerViewLayout:%d", layout]];
+    YouMorphePrefs *prefs = [YouMorphePrefs shared];
+    int prev = ym_lastPlayerViewLayout;
+
+    // Verified on YouTube 21.51.1 iPadOS 27.2.1:
+    //   0 = hidden/closed, 1 = miniplayer, 2 = inline watch page, 3 = fullscreen
+    if ((prev == -1 || prev == 0 || prev == 1) && layout == 2) {
+        ym_lastVideoLoadTime = CACurrentMediaTime();
+        [prefs logFullscreenEvent:[NSString stringWithFormat:@"videoOpened (%d->2)", prev]];
+    }
+
+    if (layout == 3) {
+        if ((prev == -1 || prev == 0 || prev == 1) && ym_lastVideoLoadTime <= 0) {
+            ym_lastVideoLoadTime = CACurrentMediaTime();
+        }
+        BOOL block = ym_shouldBlockFullscreen([NSString stringWithFormat:@"setPlayerViewLayout:%d->3", prev]);
+        if (block) {
+            if ([prefs boolForKey:kYMLogFullscreenCalls]) {
+                NSArray<NSString *> *syms = [NSThread callStackSymbols];
+                NSUInteger limit = MIN(syms.count, (NSUInteger)6);
+                for (NSUInteger i = 1; i < limit; i++) {
+                    [prefs logFullscreenEvent:[NSString stringWithFormat:@"  frame%lu: %@", (unsigned long)i, syms[i]]];
+                }
+            }
+            if (prev == 2) {
+                // Keep player inline at layout 2.
+                return;
+            }
+            // If jumping straight from closed/miniplayer (0/1) to fullscreen (3), open inline (2).
+            ym_lastPlayerViewLayout = 2;
+            %orig(2);
+            return;
+        }
+    }
+
+    ym_lastPlayerViewLayout = layout;
+    [prefs logFullscreenEvent:[NSString stringWithFormat:@"YTPlayerViewController.setPlayerViewLayout:%d (prev:%d)", layout, prev]];
     %orig;
 }
 
@@ -650,6 +705,12 @@ static BOOL ym_shouldBlockFullscreen(NSString *source) {
 - (void)didPressFullScreen:(id)sender {
     ym_lastUserFullscreenIntentTime = CACurrentMediaTime();
     [[YouMorphePrefs shared] logFullscreenEvent:@"userTap didPressFullScreen:"];
+    %orig;
+}
+
+- (void)didPressFullscreenButton:(id)sender {
+    ym_lastUserFullscreenIntentTime = CACurrentMediaTime();
+    [[YouMorphePrefs shared] logFullscreenEvent:@"userTap didPressFullscreenButton:"];
     %orig;
 }
 
@@ -1070,7 +1131,7 @@ static BOOL ym_inTabHitTest = NO;
 static BOOL ym_isLikelyTabOverlayView(UIView *view) {
     if (!view || view.hidden || view.alpha <= 0.05 || !view.userInteractionEnabled) return NO;
     CGRect b = view.bounds;
-    if (b.size.height < 24.0 || b.size.height > 160.0 || b.size.width < 100.0) return NO;
+    if (b.size.height < 20.0 || b.size.height > 260.0 || b.size.width < 60.0) return NO;
 
     NSString *clsName = NSStringFromClass([view class]);
     if (!clsName) return NO;
@@ -1080,7 +1141,8 @@ static BOOL ym_isLikelyTabOverlayView(UIView *view) {
         markers = @[
             @"TabTitles", @"ChipCloud", @"FeedHeader", @"PageHeader",
             @"PivotBar", @"Segment", @"Glass", @"VisualEffectView",
-            @"FloatingTab", @"HeaderView", @"TabBar"
+            @"FloatingTab", @"HeaderView", @"TabBar", @"ScrollEdge",
+            @"Capsule", @"Pill", @"Tabs", @"Tab", @"Header", @"Chip", @"Bar"
         ];
     });
     for (NSString *m in markers) {
@@ -1102,11 +1164,11 @@ static BOOL ym_isChannelTabLabel(NSString *text) {
             @"courses", @"store", @"about"
         ]];
     });
-    return [labels containsObject:text.lowercaseString];
+    return [labels containsObject:[text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]].lowercaseString];
 }
 
 static UIView *ym_findInteractiveTabTarget(UIView *root, CGPoint ptInRoot, int depth) {
-    if (!root || root.hidden || root.alpha <= 0.05 || depth > 5) return nil;
+    if (!root || root.hidden || root.alpha <= 0.05 || depth > 7) return nil;
     if (!CGRectContainsPoint(root.bounds, ptInRoot)) return nil;
 
     // Inspect children in reverse z-order first so topmost interactive control wins.
@@ -1124,6 +1186,13 @@ static UIView *ym_findInteractiveTabTarget(UIView *root, CGPoint ptInRoot, int d
     }
     if (root.accessibilityLabel && ym_isChannelTabLabel(root.accessibilityLabel) && root.userInteractionEnabled) {
         return root;
+    }
+    if ([root isKindOfClass:[UILabel class]]) {
+        UILabel *lbl = (UILabel *)root;
+        if (ym_isChannelTabLabel(lbl.text)) {
+            UIView *p = lbl.superview;
+            if (p && p.userInteractionEnabled) return p;
+        }
     }
     return nil;
 }
@@ -1150,33 +1219,55 @@ static UIView *ym_findInteractiveTabTarget(UIView *root, CGPoint ptInRoot, int d
         }
     }
 
+    CGPoint ptInWindow = [self convertPoint:point toView:self.window];
+    YouMorphePrefs *prefs = [YouMorphePrefs shared];
+    BOOL shouldLogTouch = ([prefs boolForKey:kYMLogFullscreenCalls] &&
+                           ptInWindow.y < 320.0 &&
+                           (CACurrentMediaTime() - ym_lastTouchLogTime) > 0.35);
+
     UIView *container = self.superview;
     int levels = 0;
     ym_inTabHitTest = YES;
     @try {
-        while (container && ![container isKindOfClass:[UIWindow class]] && levels < 4) {
+        NSMutableArray<NSString *> *debugHits = shouldLogTouch ? [NSMutableArray array] : nil;
+        while (container && ![container isKindOfClass:[UIWindow class]] && levels < 14) {
             for (UIView *sibling in [container.subviews reverseObjectEnumerator]) {
                 if (sibling == self || [self isDescendantOfView:sibling] || [sibling isDescendantOfView:self]) {
                     continue;
                 }
-                if (!ym_isLikelyTabOverlayView(sibling)) continue;
                 CGPoint ptInSibling = [sibling convertPoint:point fromView:self];
                 if (!CGRectContainsPoint(sibling.bounds, ptInSibling)) continue;
 
+                if (shouldLogTouch && !sibling.hidden && sibling.alpha > 0.05) {
+                    [debugHits addObject:[NSString stringWithFormat:@"L%d:%@(h=%.0f,uie=%d)",
+                                          levels, NSStringFromClass([sibling class]),
+                                          sibling.bounds.size.height, sibling.userInteractionEnabled]];
+                }
+
+                if (!ym_isLikelyTabOverlayView(sibling)) continue;
+
                 UIView *hit = [sibling hitTest:ptInSibling withEvent:event];
                 if (hit && hit != sibling && hit != self && ![hit isDescendantOfView:self]) {
-                    [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"tabHitFix redirected to %@", NSStringFromClass([hit class])]];
+                    [prefs logFullscreenEvent:[NSString stringWithFormat:@"tabHitFix L%d -> %@ (in %@)",
+                                               levels, NSStringFromClass([hit class]), NSStringFromClass([sibling class])]];
                     return hit;
                 }
                 // Fallback for _UITouchPassthroughView / glass wrappers returning nil on valid tab buttons.
                 UIView *fallback = ym_findInteractiveTabTarget(sibling, ptInSibling, 0);
                 if (fallback && fallback != self && ![fallback isDescendantOfView:self]) {
-                    [[YouMorphePrefs shared] logFullscreenEvent:[NSString stringWithFormat:@"tabHitFix fallback to %@", NSStringFromClass([fallback class])]];
+                    [prefs logFullscreenEvent:[NSString stringWithFormat:@"tabHitFix fallback L%d -> %@ (in %@)",
+                                               levels, NSStringFromClass([fallback class]), NSStringFromClass([sibling class])]];
                     return fallback;
                 }
             }
             container = container.superview;
             levels++;
+        }
+        if (shouldLogTouch && debugHits.count > 0) {
+            ym_lastTouchLogTime = CACurrentMediaTime();
+            NSString *joined = [[debugHits subarrayWithRange:NSMakeRange(0, MIN(debugHits.count, (NSUInteger)6))] componentsJoinedByString:@", "];
+            [prefs logFullscreenEvent:[NSString stringWithFormat:@"topTap(y=%.0f) self=%@ ov=[%@]",
+                                       ptInWindow.y, NSStringFromClass([self class]), joined]];
         }
     } @finally {
         ym_inTabHitTest = NO;
