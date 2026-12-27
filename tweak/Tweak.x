@@ -532,10 +532,6 @@ static IMP ym_origPivotSetEnableFloating = NULL;
 static IMP ym_origPivotSetFloatingStyle = NULL;
 static IMP ym_origFloatSetEnableFloating = NULL;
 static IMP ym_origFloatSetFloatingStyle = NULL;
-static IMP ym_origComboSetOptIn = NULL;
-static IMP ym_origSubSetOptIn = NULL;
-static IMP ym_origTabsSetOptIn = NULL;
-static IMP ym_origHomeTabsSetOptIn = NULL;
 
 static void ym_forcePivotEnableFloatingNO(id self, SEL _cmd, BOOL v) {
     if (ym_origPivotSetEnableFloating) ((void (*)(id, SEL, BOOL))ym_origPivotSetEnableFloating)(self, _cmd, NO);
@@ -548,18 +544,6 @@ static void ym_forceFloatEnableFloatingNO(id self, SEL _cmd, BOOL v) {
 }
 static void ym_forceFloatFloatingStyleZero(id self, SEL _cmd, long long v) {
     if (ym_origFloatSetFloatingStyle) ((void (*)(id, SEL, long long))ym_origFloatSetFloatingStyle)(self, _cmd, 0);
-}
-static void ym_forceComboOptInNO(id self, SEL _cmd, BOOL v) {
-    if (ym_origComboSetOptIn) ((void (*)(id, SEL, BOOL))ym_origComboSetOptIn)(self, _cmd, NO);
-}
-static void ym_forceSubOptInNO(id self, SEL _cmd, BOOL v) {
-    if (ym_origSubSetOptIn) ((void (*)(id, SEL, BOOL))ym_origSubSetOptIn)(self, _cmd, NO);
-}
-static void ym_forceTabsOptInNO(id self, SEL _cmd, BOOL v) {
-    if (ym_origTabsSetOptIn) ((void (*)(id, SEL, BOOL))ym_origTabsSetOptIn)(self, _cmd, NO);
-}
-static void ym_forceHomeTabsOptInNO(id self, SEL _cmd, BOOL v) {
-    if (ym_origHomeTabsSetOptIn) ((void (*)(id, SEL, BOOL))ym_origHomeTabsSetOptIn)(self, _cmd, NO);
 }
 
 static void ym_hookedComboUpdateInset(UIView *self, SEL _cmd) {
@@ -673,47 +657,19 @@ static void ym_installLateOverrides(void) {
                 }
             }
 
-            // Disable frosted/gradient headers on channel & browse pages (verified in YouTube 21.51.1)
+            // Keep channel header frosting flags at YouTube's defaults (disabling them broke
+            // YTHeaderContentComboView layout with giant black voids in v1.8.0).
+            // Only keep optOutOfFrostedPivotBar=YES and the read-only header diag hook.
             Class comboVCCCls = objc_getClass("YTHeaderContentComboViewController");
-            ym_overrideBoolMethod(comboVCCCls, "frostedSubheaderEnabled", NO, NO);
-            ym_overrideBoolMethod(comboVCCCls, "modernIaFrostedTopBarEnabled", NO, NO);
-            ym_overrideBoolMethod(comboVCCCls, "frostedHeaderGhostCardOffsetEnabled", NO, NO);
-            ym_overrideBoolMethod(comboVCCCls, "optInToFrostedTopBar", NO, NO);
             ym_overrideBoolMethod(comboVCCCls, "optOutOfFrostedPivotBar", YES, NO);
 
             Class comboCls = objc_getClass("YTHeaderContentComboView");
-            ym_overrideBoolMethod(comboCls, "frostedTopBarEnabled", NO, NO);
-            ym_overrideBoolMethod(comboCls, "frostedTopBarProgressiveBlurEnabled", NO, NO);
-            ym_overrideBoolMethod(comboCls, "gradientFrostingEnabled", NO, NO);
-            ym_overrideBoolMethod(comboCls, "isGradientFrostingActive", NO, NO);
-            ym_overrideBoolMethod(comboCls, "foxTabFrostingEnabled", NO, NO);
-            ym_overrideBoolMethod(comboCls, "optInToFrostedTopBar", NO, NO);
-            ym_overrideForceBoolArgFalse(comboCls, "setOptInToFrostedTopBar:", &ym_origComboSetOptIn, (IMP)ym_forceComboOptInNO);
             if (comboCls) {
                 Method upM = class_getInstanceMethod(comboCls, sel_registerName("updateCollectionViewContentInset"));
                 if (upM && strcmp(method_getTypeEncoding(upM), "v16@0:8") == 0) {
                     MSHookMessageEx(comboCls, sel_registerName("updateCollectionViewContentInset"), (IMP)ym_hookedComboUpdateInset, &ym_origComboUpdateInset);
                 }
             }
-
-            Class subCls = objc_getClass("YTSubheaderContainerView");
-            ym_overrideBoolMethod(subCls, "frostedSubheaderEnabled", NO, NO);
-            ym_overrideBoolMethod(subCls, "frostedSubheaderFlagEnabled", NO, NO);
-            ym_overrideBoolMethod(subCls, "frostedTopBarEnabled", NO, NO);
-            ym_overrideBoolMethod(subCls, "optInToFrostedTopBar", NO, NO);
-            ym_overrideForceBoolArgFalse(subCls, "setOptInToFrostedTopBar:", &ym_origSubSetOptIn, (IMP)ym_forceSubOptInNO);
-
-            Class tabsCls = objc_getClass("YTTabTitlesView");
-            ym_overrideBoolMethod(tabsCls, "frostedSubheaderEnabled", NO, NO);
-            ym_overrideBoolMethod(tabsCls, "frostedSubheaderFlagEnabled", NO, NO);
-            ym_overrideBoolMethod(tabsCls, "optInToFrostedTopBar", NO, NO);
-            ym_overrideForceBoolArgFalse(tabsCls, "setOptInToFrostedTopBar:", &ym_origTabsSetOptIn, (IMP)ym_forceTabsOptInNO);
-
-            Class homeTabsCls = objc_getClass("YTHomeTabTitlesView");
-            ym_overrideBoolMethod(homeTabsCls, "frostedSubheaderEnabled", NO, NO);
-            ym_overrideBoolMethod(homeTabsCls, "frostedSubheaderFlagEnabled", NO, NO);
-            ym_overrideBoolMethod(homeTabsCls, "optInToFrostedTopBar", NO, NO);
-            ym_overrideForceBoolArgFalse(homeTabsCls, "setOptInToFrostedTopBar:", &ym_origHomeTabsSetOptIn, (IMP)ym_forceHomeTabsOptInNO);
         }
 
         // 2) Turn off iPad/landscape auto-fullscreen flag natively (zero flash, zero scrim side effects)
