@@ -13,17 +13,17 @@ on:
   workflow_dispatch:
     inputs:
       force_rebuild:
-        description: "Rebuild even if upstream YouPro version is unchanged"
+        description: "Rebuild even if upstream YTKACE version is unchanged"
         type: boolean
         default: true
       strip_ytabconfig:
-        description: "Strip raw YTABConfig.dylib / YTABC.bundle (recommended)"
+        description: "Strip raw YTABConfig.dylib if present"
         type: boolean
-        default: true
+        default: false
       disable_liquid_glass:
-        description: "Set UIDesignRequiresCompatibility=true to fix iPadOS Liquid Glass tab/playlist touch bugs"
+        description: "Force UIDesignRequiresCompatibility=true (leave false for YTKACE native glass toggle)"
         type: boolean
-        default: true
+        default: false
       extra_strip_dylibs:
         description: "Optional comma-separated extra .dylib names to strip"
         type: string
@@ -37,7 +37,7 @@ on:
         type: string
         default: "17.0"
       custom_ipa_url:
-        description: "Optional direct YouPro IPA URL (overrides upstream feed)"
+        description: "Optional direct YTKACE IPA URL (overrides upstream feed)"
         type: string
         default: ""
 
@@ -55,6 +55,7 @@ jobs:
     outputs:
       needs_update: ${{ steps.check.outputs.needs_update }}
       upstream_version: ${{ steps.check.outputs.upstream_version }}
+      upstream_tweak_version: ${{ steps.check.outputs.upstream_tweak_version }}
       upstream_date: ${{ steps.check.outputs.upstream_date }}
       upstream_url: ${{ steps.check.outputs.upstream_url }}
       upstream_min_os: ${{ steps.check.outputs.upstream_min_os }}
@@ -137,16 +138,16 @@ jobs:
           curl -fSL "$IPA_URL" -o upstream.ipa
           ls -lh upstream.ipa
 
-      - name: Repackage IPA (strip raw YTABConfig + inject YouMorphe)
+      - name: Repackage IPA (inject minimal YouMorphe bridge into YTKACE)
         run: |
           DEB_PATH=$(ls tweak/packages/*.deb | head -n 1)
-          STRIP_FLAG="--strip-ytabconfig"
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.strip_ytabconfig }}" == "false" ]]; then
-            STRIP_FLAG="--no-strip-ytabconfig"
+          STRIP_FLAG="--no-strip-ytabconfig"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.strip_ytabconfig }}" == "true" ]]; then
+            STRIP_FLAG="--strip-ytabconfig"
           fi
-          GLASS_FLAG="--disable-liquid-glass"
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.disable_liquid_glass }}" == "false" ]]; then
-            GLASS_FLAG="--no-disable-liquid-glass"
+          GLASS_FLAG="--no-disable-liquid-glass"
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.disable_liquid_glass }}" == "true" ]]; then
+            GLASS_FLAG="--disable-liquid-glass"
           fi
           EXTRA_ARGS=()
           if [[ -n "${{ inputs.extra_strip_dylibs }}" ]]; then
@@ -183,13 +184,12 @@ jobs:
           removed = [Path(x).name for x in m.get("removedFiles", [])]
           dylibs = m.get("after", {}).get("dylibs", [])
           lines = [
-              f"## YouTube {m.get('appVersion', '')} + YouMorphe",
+              f"## YouTube {m.get('appVersion', '')} (YTKACE ${{ needs.check.outputs.upstream_tweak_version }} + YouMorphe Bridge)",
               "",
-              "- **Upstream base:** YouPro (stays in sync with official YouTube)",
-              "- **Auto-fullscreen fix:** Enabled by default (`Prevent Auto-Fullscreen on New Video`)",
-              "- **Per-video quality fix:** Classic resolution picker + direct `Current Video Quality` fallback inside Morphe Settings",
-              "- **iPadOS Liquid Glass / Playlists tab fix:** `UIDesignRequiresCompatibility=true` + runtime channel tab hit-test fix",
-              "- **Settings UX:** Morphe-style categories, plain-English descriptions, search, JSON export/import, diagnostics",
+              "- **Base switched to open-source [`itzzace/ytkace`](https://github.com/itzzace/ytkace):** eliminates stale closed-source `YouPro 1.3.4` conflicts (broken live streams, iPadOS channel header/tab overlaps, Liquid Glass fighting).",
+              "- **SponsorBlock built in natively:** colored timeline markers, Skip button, Auto-skip with Undo, privacy hash-prefix lookups, segment submit/vote, and DeArrow.",
+              "- **Classic flat bar & clean UI:** choose **YTKACE Settings → Tab Bar → Glass → Off** (and hide Shorts/Playables in Quick Setup or Settings).",
+              "- **Minimal YouMorphe bridge (`YouMorphe.dylib`):** strips the 4th SideStore tracking segment inside YouTube internals and keeps new videos inline (defers to YTKACE's own Auto-Fullscreen toggle).",
           ]
           if removed:
               lines.append(f"- **Stripped:** {', '.join(f'`{x}`' for x in removed)}")
@@ -203,7 +203,7 @@ jobs:
             gh release edit "$TAG" --notes "$NOTES"
           else
             gh release create "$TAG" "$IPA_FILE" out/manifest.json \
-              --title "YouPro Morphe ${{ needs.check.outputs.upstream_version }} (${{ needs.check.outputs.morphe_version }})" \
+              --title "YouPro Morphe ${{ needs.check.outputs.upstream_version }} (YTKACE ${{ needs.check.outputs.upstream_tweak_version }})" \
               --notes "$NOTES"
           fi
 
@@ -234,7 +234,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "Update SideStore source to YouPro ${{ needs.check.outputs.upstream_version }} + YouMorphe ${{ needs.check.outputs.morphe_version }} [skip ci]"
+            git commit -m "Update SideStore source to YTKACE ${{ needs.check.outputs.upstream_tweak_version }} (YouTube ${{ needs.check.outputs.upstream_version }}) [skip ci]"
             git push
           fi
 

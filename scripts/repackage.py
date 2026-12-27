@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_UPSTREAM_SOURCE = (
-    "https://raw.githubusercontent.com/mrdrvt99/Altstore-Repository/main/youpro.json"
+    "https://api.github.com/repos/itzzace/ytkace/releases/latest"
 )
 DEFAULT_APP_BUNDLE_ID = "com.google.ios.youtube"
 DEFAULT_ICON_URL = (
@@ -43,16 +43,16 @@ def read_morphe_version(control_path: Path) -> str:
 
 
 def compute_bundle_build_version(upstream_version: str, morphe_version: str) -> str:
-    """Create a strictly monotonic CFBundleVersion matching SideStore buildVersion.
+    """Create a strictly monotonic 4-part CFBundleVersion matching SideStore buildVersion.
 
-    Example: upstream 21.51.1 + morphe 1.3.0 -> 21.51.1.10300
-    (Keeps CFBundleShortVersionString untouched at 21.51.1 for YouTube compatibility.)
+    YTKACE releases encode into 20000 + major*10000 + minor*100 + patch
+    (e.g. YouTube 21.51.1 + YTKACE 1.3.1 -> 21.51.1.30301, strictly above legacy YouPro 21.51.1.10801).
     """
     nums = [int(p) for p in re.findall(r"\d+", morphe_version)]
     major = nums[0] if len(nums) > 0 else 0
     minor = nums[1] if len(nums) > 1 else 0
     patch = nums[2] if len(nums) > 2 else 0
-    encoded = major * 10000 + minor * 100 + patch
+    encoded = 20000 + major * 10000 + minor * 100 + patch
     return f"{upstream_version}.{encoded}"
 
 
@@ -70,6 +70,45 @@ def parse_version_tuple(v: str) -> tuple[int, ...]:
 def pick_upstream_version(
     feed: dict[str, Any], target_version: str | None, preferred_min_os: str
 ) -> dict[str, Any]:
+    # Support official GitHub Releases JSON (e.g. itzzace/ytkace/releases/latest)
+    if "assets" in feed and "tag_name" in feed:
+        assets = feed.get("assets") or []
+        prefer_ios16 = parse_version_tuple(preferred_min_os) < (17,)
+        chosen = None
+        for asset in assets:
+            name = str(asset.get("name", ""))
+            if not name.endswith(".ipa"):
+                continue
+            is_ios16 = "ios16" in name.lower()
+            if prefer_ios16 == is_ios16:
+                chosen = asset
+                break
+        if chosen is None:
+            for asset in assets:
+                if str(asset.get("name", "")).endswith(".ipa"):
+                    chosen = asset
+                    break
+        if chosen is None:
+            raise ValueError(f"No .ipa asset found in GitHub release {feed.get('tag_name')}")
+        asset_name = str(chosen["name"])
+        m_yt = re.search(r"YouTube_(?:iOS\d+_)?([0-9]+\.[0-9]+\.[0-9]+)\.ipa$", asset_name)
+        yt_ver = m_yt.group(1) if m_yt else str(feed.get("tag_name", "")).lstrip("v")
+        m_tk = re.search(r"YTKACE_([0-9]+(?:\.[0-9]+)*)_YouTube", asset_name)
+        tweak_ver = m_tk.group(1) if m_tk else str(feed.get("tag_name", "")).lstrip("v")
+        min_os = "16.0" if "ios16" in asset_name.lower() else "17.0"
+        return {
+            "version": yt_ver,
+            "tweakVersion": tweak_ver,
+            "date": str(feed.get("published_at", "")),
+            "downloadURL": str(chosen["browser_download_url"]),
+            "size": int(chosen.get("size", 0)),
+            "minOSVersion": min_os,
+            "localizedDescription": str(feed.get("body", "")),
+            "appPermissions": {},
+            "iconURL": DEFAULT_ICON_URL,
+            "bundleIdentifier": DEFAULT_APP_BUNDLE_ID,
+        }
+
     apps = feed.get("apps") or []
     if not apps:
         raise ValueError("Upstream feed contains no apps.")
@@ -145,7 +184,8 @@ def write_gh_outputs(values: dict[str, str]) -> None:
 def cmd_check(args: argparse.Namespace) -> int:
     feed = fetch_json(args.upstream_url)
     picked = pick_upstream_version(feed, args.target_version or None, args.min_os)
-    morphe_ver = read_morphe_version(Path(args.control))
+    bridge_ver = read_morphe_version(Path(args.control))
+    tweak_ver = str(picked.get("tweakVersion") or bridge_ver)
 
     state_path = Path(args.state)
     last_state: dict[str, Any] = {}
@@ -156,21 +196,23 @@ def cmd_check(args: argparse.Namespace) -> int:
         picked["version"] != last_state.get("upstreamVersion")
         or picked["date"] != last_state.get("upstreamVersionDate")
         or picked["downloadURL"] != last_state.get("upstreamDownloadURL")
-        or morphe_ver != last_state.get("morpheVersion")
+        or tweak_ver != last_state.get("upstreamTweakVersion")
+        or bridge_ver != last_state.get("morpheVersion")
     )
 
     yt_ver = picked["version"]
-    release_tag = f"youpromorphe-{yt_ver}-{morphe_ver}"
-    output_filename = f"YouProMorphe_{yt_ver}_{morphe_ver}.ipa"
+    release_tag = f"youpromorphe-{yt_ver}-ytkace-{tweak_ver}"
+    output_filename = f"YouProMorphe_{yt_ver}_YTKACE_{tweak_ver}.ipa"
 
     outputs = {
         "needs_update": "true" if needs_update else "false",
         "upstream_version": yt_ver,
+        "upstream_tweak_version": tweak_ver,
         "upstream_date": picked["date"],
         "upstream_url": picked["downloadURL"],
         "upstream_min_os": picked["minOSVersion"],
-        "morphe_version": morphe_ver,
-        "bundle_build_version": compute_bundle_build_version(yt_ver, morphe_ver),
+        "morphe_version": bridge_ver,
+        "bundle_build_version": compute_bundle_build_version(yt_ver, tweak_ver),
         "release_tag": release_tag,
         "output_filename": output_filename,
         "upstream_source": args.upstream_url,
@@ -479,21 +521,20 @@ def cmd_update_source(args: argparse.Namespace) -> int:
     removed_list = [Path(p).name for p in manifest.get("removedFiles", [])]
     after_dylibs = manifest.get("after", {}).get("dylibs", [])
 
+    tweak_ver = str(picked.get("tweakVersion") or "")
+    label = f"YTKACE {tweak_ver}" if tweak_ver else "YTKACE"
     desc_lines = [
-        f"YouTube {args.upstream_version} | YouPro + YouMorphe {args.morphe_version}",
+        f"YouTube {args.upstream_version} | {label} + YouMorphe Bridge {args.morphe_version}",
         "",
-        "Features added by YouMorphe:",
-        "- Clean Morphe-style Settings menu (categories, plain-English descriptions, search)",
-        "- Prevent Auto-Fullscreen on new videos (manual button & rotation still work)",
-        "- Classic per-video quality picker + direct Current Video Quality fallback picker",
-        "- iPadOS Liquid Glass opt-out + channel tab / Playlists touch hit-test fix",
-        "- Curated plain-English A/B controls + custom flag override dialog",
-        "- Export / Import settings as JSON clipboard backup + Diagnostics & fullscreen log",
+        "Switched base to open-source YTKACE (replaces stale closed-source YouPro 1.3.4):",
+        "- Fixes Live stream playback (no YouPro Premium bug)",
+        "- Fixes iPadOS channel header / Videos / Playlists tab overlaps",
+        "- Native SponsorBlock (colored timeline markers, Skip button, Auto-skip, Undo, privacy hash-prefix, submit/vote, DeArrow)",
+        "- Native Liquid Glass / classic flat bottom bar (YTKACE Settings -> Tab Bar -> Glass -> Off)",
+        "- Native Ad blocking, Background playback, PiP, Downloads, Return YouTube Dislike, Shorts & Playables hiding",
+        "- Polite YouMorphe auto-fullscreen guard (keeps videos inline on open; defers to YTKACE's Auto-Fullscreen setting)",
+        "- Automatic SideStore Update button on every future YTKACE release",
     ]
-    if manifest.get("liquidGlassDisabled"):
-        desc_lines.append("- Info.plist: UIDesignRequiresCompatibility=true (fixes iPadOS Liquid Glass glitches)")
-    if removed_list:
-        desc_lines.append(f"- Stripped clutter tweaks: {', '.join(removed_list)}")
     if after_dylibs:
         desc_lines.append(f"- Included dylibs: {', '.join(after_dylibs)}")
     localized_desc = "\n".join(desc_lines)
@@ -544,22 +585,26 @@ def cmd_update_source(args: argparse.Namespace) -> int:
     ]
     versions_list = [new_entry, *deduped][:MAX_HISTORY_VERSIONS]
 
+    existing_perms: dict[str, Any] = {}
+    if source.get("apps"):
+        existing_perms = source["apps"][0].get("appPermissions", {})
+
     app_obj = {
         "name": "YouPro Morphe",
         "bundleIdentifier": picked.get("bundleIdentifier", DEFAULT_APP_BUNDLE_ID),
-        "developerName": "alibusut + YouMorphe",
-        "subtitle": "YouPro with Morphe-style settings",
+        "developerName": "itzzace (YTKACE) + YouMorphe",
+        "subtitle": "Auto-updated YTKACE (SponsorBlock, AdBlock, classic bar, Live fix)",
         "category": "photo-video",
         "version": actual_short_version,
         "versionDate": args.release_date,
-        "versionDescription": f"YouTube {args.upstream_version} / YouMorphe {args.morphe_version}",
+        "versionDescription": f"YouTube {args.upstream_version} / {label}",
         "downloadURL": args.download_url,
         "size": size,
         "localizedDescription": localized_desc,
         "iconURL": picked.get("iconURL", DEFAULT_ICON_URL),
         "tintColor": "FF0000",
         "screenshotURLs": [],
-        "appPermissions": picked.get("appPermissions", {}),
+        "appPermissions": picked.get("appPermissions") or existing_perms,
         "versions": versions_list,
     }
     if actual_build_version:
@@ -575,6 +620,7 @@ def cmd_update_source(args: argparse.Namespace) -> int:
     state_obj = {
         "upstreamSource": args.upstream_url,
         "upstreamVersion": args.upstream_version,
+        "upstreamTweakVersion": tweak_ver,
         "upstreamVersionDate": picked.get("date", ""),
         "upstreamDownloadURL": picked.get("downloadURL", ""),
         "morpheVersion": args.morphe_version,

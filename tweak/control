@@ -1,8 +1,8 @@
 Package: com.youmorphe.tweak
 Name: YouMorphe
-Version: 1.8.1
+Version: 2.0.0
 Architecture: iphoneos-arm
-Description: Morphe-style plain-English settings, auto-fullscreen prevention, curated A/B toggles, and backup/restore designed to layer cleanly on top of YouPro.
+Description: Lightweight SideStore version bridge and polite auto-fullscreen guard for YTKACE.
 Maintainer: YouMorphe
 Author: YouMorphe
 Section: Tweaks
