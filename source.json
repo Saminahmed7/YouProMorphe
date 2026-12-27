@@ -15,12 +15,12 @@
       "developerName": "alibusut + YouMorphe",
       "subtitle": "YouPro with Morphe-style settings",
       "category": "photo-video",
-      "version": "21.51.1.10800",
-      "versionDate": "2026-12-26T19:14:37Z",
-      "versionDescription": "YouTube 21.51.1 / YouMorphe 1.8.0",
-      "downloadURL": "https://github.com/Saminahmed7/YouProMorphe/releases/download/youpromorphe-21.51.1-1.8.0/YouProMorphe_21.51.1_1.8.0.ipa",
-      "size": 139365393,
-      "localizedDescription": "YouTube 21.51.1 | YouPro + YouMorphe 1.8.0\n\nFeatures added by YouMorphe:\n- Clean Morphe-style Settings menu (categories, plain-English descriptions, search)\n- Prevent Auto-Fullscreen on new videos (manual button & rotation still work)\n- Classic per-video quality picker + direct Current Video Quality fallback picker\n- iPadOS Liquid Glass opt-out + channel tab / Playlists touch hit-test fix\n- Curated plain-English A/B controls + custom flag override dialog\n- Export / Import settings as JSON clipboard backup + Diagnostics & fullscreen log\n- Info.plist: UIDesignRequiresCompatibility=true (fixes iPadOS Liquid Glass glitches)\n- Stripped clutter tweaks: YTABC.bundle, YTABConfig.dylib\n- Included dylibs: DontEatMyContent.dylib, IAmYouTube.dylib, libswiftCompatibilitySpan.dylib, LowContrastMode.dylib, sideloadkeychainfix.dylib, YouChooseQuality.dylib, YouGetCaption.dylib, YouGroupSettings.dylib, YouLoop.dylib, YouMorphe.dylib, YouMute.dylib, YouPiP.dylib, YouPro.dylib, YouQuality.dylib, YouSpeed.dylib, YouTubeDislikesReturn.dylib, YTUHD.dylib, YTVideoOverlay.dylib, YTweaks.dylib",
+      "version": "21.51.1.10801",
+      "versionDate": "2026-12-27T15:42:44Z",
+      "versionDescription": "YouTube 21.51.1 / YouMorphe 1.8.1",
+      "downloadURL": "https://github.com/Saminahmed7/YouProMorphe/releases/download/youpromorphe-21.51.1-1.8.1/YouProMorphe_21.51.1_1.8.1.ipa",
+      "size": 139364968,
+      "localizedDescription": "YouTube 21.51.1 | YouPro + YouMorphe 1.8.1\n\nFeatures added by YouMorphe:\n- Clean Morphe-style Settings menu (categories, plain-English descriptions, search)\n- Prevent Auto-Fullscreen on new videos (manual button & rotation still work)\n- Classic per-video quality picker + direct Current Video Quality fallback picker\n- iPadOS Liquid Glass opt-out + channel tab / Playlists touch hit-test fix\n- Curated plain-English A/B controls + custom flag override dialog\n- Export / Import settings as JSON clipboard backup + Diagnostics & fullscreen log\n- Info.plist: UIDesignRequiresCompatibility=true (fixes iPadOS Liquid Glass glitches)\n- Stripped clutter tweaks: YTABC.bundle, YTABConfig.dylib\n- Included dylibs: DontEatMyContent.dylib, IAmYouTube.dylib, libswiftCompatibilitySpan.dylib, LowContrastMode.dylib, sideloadkeychainfix.dylib, YouChooseQuality.dylib, YouGetCaption.dylib, YouGroupSettings.dylib, YouLoop.dylib, YouMorphe.dylib, YouMute.dylib, YouPiP.dylib, YouPro.dylib, YouQuality.dylib, YouSpeed.dylib, YouTubeDislikesReturn.dylib, YTUHD.dylib, YTVideoOverlay.dylib, YTweaks.dylib",
       "iconURL": "https://raw.githubusercontent.com/mrdrvt99/Altstore-Repository/main/assets/YouTube.png",
       "tintColor": "FF0000",
       "screenshotURLs": [],
@@ -48,6 +48,15 @@
         }
       },
       "versions": [
+        {
+          "version": "21.51.1.10801",
+          "date": "2026-12-27T15:42:44Z",
+          "localizedDescription": "YouTube 21.51.1 | YouPro + YouMorphe 1.8.1\n\nFeatures added by YouMorphe:\n- Clean Morphe-style Settings menu (categories, plain-English descriptions, search)\n- Prevent Auto-Fullscreen on new videos (manual button & rotation still work)\n- Classic per-video quality picker + direct Current Video Quality fallback picker\n- iPadOS Liquid Glass opt-out + channel tab / Playlists touch hit-test fix\n- Curated plain-English A/B controls + custom flag override dialog\n- Export / Import settings as JSON clipboard backup + Diagnostics & fullscreen log\n- Info.plist: UIDesignRequiresCompatibility=true (fixes iPadOS Liquid Glass glitches)\n- Stripped clutter tweaks: YTABC.bundle, YTABConfig.dylib\n- Included dylibs: DontEatMyContent.dylib, IAmYouTube.dylib, libswiftCompatibilitySpan.dylib, LowContrastMode.dylib, sideloadkeychainfix.dylib, YouChooseQuality.dylib, YouGetCaption.dylib, YouGroupSettings.dylib, YouLoop.dylib, YouMorphe.dylib, YouMute.dylib, YouPiP.dylib, YouPro.dylib, YouQuality.dylib, YouSpeed.dylib, YouTubeDislikesReturn.dylib, YTUHD.dylib, YTVideoOverlay.dylib, YTweaks.dylib",
+          "downloadURL": "https://github.com/Saminahmed7/YouProMorphe/releases/download/youpromorphe-21.51.1-1.8.1/YouProMorphe_21.51.1_1.8.1.ipa",
+          "size": 139364968,
+          "minOSVersion": "17.0",
+          "buildVersion": "21.51.1.10801"
+        },
         {
           "version": "21.51.1.10800",
           "date": "2026-12-26T19:14:37Z",
@@ -83,18 +92,9 @@
           "size": 139334059,
           "minOSVersion": "17.0",
           "buildVersion": "21.51.1.10600"
-        },
-        {
-          "version": "21.51.1.10500",
-          "date": "2026-12-26T17:01:40Z",
-          "localizedDescription": "YouTube 21.51.1 | YouPro + YouMorphe 1.5.0\n\nFeatures added by YouMorphe:\n- Clean Morphe-style Settings menu (categories, plain-English descriptions, search)\n- Prevent Auto-Fullscreen on new videos (manual button & rotation still work)\n- Classic per-video quality picker + direct Current Video Quality fallback picker\n- iPadOS Liquid Glass opt-out + channel tab / Playlists touch hit-test fix\n- Curated plain-English A/B controls + custom flag override dialog\n- Export / Import settings as JSON clipboard backup + Diagnostics & fullscreen log\n- Info.plist: UIDesignRequiresCompatibility=true (fixes iPadOS Liquid Glass glitches)\n- Stripped clutter tweaks: YTABC.bundle, YTABConfig.dylib\n- Included dylibs: DontEatMyContent.dylib, IAmYouTube.dylib, libswiftCompatibilitySpan.dylib, LowContrastMode.dylib, sideloadkeychainfix.dylib, YouChooseQuality.dylib, YouGetCaption.dylib, YouGroupSettings.dylib, YouLoop.dylib, YouMorphe.dylib, YouMute.dylib, YouPiP.dylib, YouPro.dylib, YouQuality.dylib, YouSpeed.dylib, YouTubeDislikesReturn.dylib, YTUHD.dylib, YTVideoOverlay.dylib, YTweaks.dylib",
-          "downloadURL": "https://github.com/Saminahmed7/YouProMorphe/releases/download/youpromorphe-21.51.1-1.5.0/YouProMorphe_21.51.1_1.5.0.ipa",
-          "size": 139331761,
-          "minOSVersion": "17.0",
-          "buildVersion": "21.51.1.10500"
         }
       ],
-      "buildVersion": "21.51.1.10800"
+      "buildVersion": "21.51.1.10801"
     }
   ],
   "news": []
