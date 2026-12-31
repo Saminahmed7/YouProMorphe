@@ -1,9 +1,9 @@
 {
   "upstreamSource": "https://api.github.com/repos/itzzace/ytkace/releases/latest",
   "upstreamVersion": "21.51.1",
-  "upstreamTweakVersion": "1.3.1",
-  "upstreamVersionDate": "2026-12-22T18:51:28Z",
-  "upstreamDownloadURL": "https://github.com/itzzace/ytkace/releases/download/v1.3.1/YTKACE_1.3.1_YouTube_21.51.1.ipa",
+  "upstreamTweakVersion": "1.3.2",
+  "upstreamVersionDate": "2026-12-27T21:40:24Z",
+  "upstreamDownloadURL": "https://github.com/itzzace/ytkace/releases/download/v1.3.2/YTKACE_1.3.2_YouTube_21.51.1.ipa",
   "morpheVersion": "2.0.0",
-  "lastReleaseTag": "youpromorphe-21.51.1-ytkace-1.3.1"
+  "lastReleaseTag": "youpromorphe-21.51.1-ytkace-1.3.2"
 }
